@@ -16,6 +16,9 @@ export interface AppConfig {
   blobToken: string | null;
   /** Read-write token for a private Blob store, used for premium video and documents. */
   blobPrivateToken: string | null;
+  /** Private store connected the newer way: store id plus the deployment's OIDC token, no stored secret. */
+  blobPrivateStoreId: string | null;
+  blobPrivateWebhookKey: string | null;
   cronSecret: string | null;
   /** Salt for hashing IP addresses before storing them. */
   ipHashSalt: string;
@@ -61,6 +64,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     emailFrom: clean(env.EMAIL_FROM) ?? 'MMS PLUS <no-reply@mmsplus.online>',
     blobToken: clean(env.BLOB_READ_WRITE_TOKEN),
     blobPrivateToken: clean(env.BLOB_PRIVATE_READ_WRITE_TOKEN),
+    blobPrivateStoreId: clean(env.BLOB_PRIVATE_STORE_ID),
+    blobPrivateWebhookKey: clean(env.BLOB_PRIVATE_WEBHOOK_PUBLIC_KEY),
     cronSecret: clean(env.CRON_SECRET),
     ipHashSalt: clean(env.IP_HASH_SALT) ?? sessionSecret ?? 'local-ip-salt',
   };

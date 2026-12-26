@@ -61,10 +61,13 @@ export function MediaUploadButton({
   const one = async (file: File) => {
     if (file.size > limitMb * 1024 * 1024) throw new Error(`${file.name} is larger than ${limitMb} MB.`);
     const duration = kind === 'video' ? await videoDuration(file) : null;
-    const { upload } = await import('@vercel/blob/client');
+    const { upload, uploadPresigned } = await import('@vercel/blob/client');
     const safeName = file.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').slice(-80);
     const access = PAID.includes(kind) && settings.privateMediaEnabled ? 'private' : 'public';
-    const blob = await upload(`media/${user.id}/${safeName}`, file, {
+    // A random segment keeps names unique; presigned uploads cannot add a suffix server-side.
+    const unique = `${Date.now().toString(36)}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
+    const put = access === 'private' && settings.privateUploadPresigned ? uploadPresigned : upload;
+    const blob = await put(`media/${user.id}/${unique}-${safeName}`, file, {
       access,
       handleUploadUrl: '/api/uploads/image',
       clientPayload: JSON.stringify({ kind }),

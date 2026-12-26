@@ -45,11 +45,28 @@ export function verifyMediaSignature(ctx: AppContext, assetId: string, viewer: s
   return expected.length === given.length && crypto.timingSafeEqual(expected, given);
 }
 
+/**
+ * How the private store is reached: with a read-write token, or (the way Vercel now connects
+ * stores) with its store id and the deployment's OIDC token. Null when there is no private store.
+ */
+export function privateStoreMode(ctx: AppContext): 'token' | 'oidc' | null {
+  if (ctx.config.blobPrivateToken) return 'token';
+  if (ctx.config.blobPrivateStoreId) return 'oidc';
+  return null;
+}
+
+/** Credentials for @vercel/blob calls against the private store. */
+export function privateStoreAuth(ctx: AppContext, oidcToken?: string): { token: string } | { storeId: string; oidcToken?: string } {
+  if (ctx.config.blobPrivateToken) return { token: ctx.config.blobPrivateToken };
+  if (!ctx.config.blobPrivateStoreId) throw new Error('No private Blob store is configured.');
+  return oidcToken ? { storeId: ctx.config.blobPrivateStoreId, oidcToken } : { storeId: ctx.config.blobPrivateStoreId };
+}
+
 /** Where to send the browser for an asset: a presigned private-store URL, or the stored public URL. */
-export async function deliveryUrl(ctx: AppContext, asset: MediaAssetRow): Promise<string> {
-  if (asset.access === 'private' && ctx.config.blobPrivateToken) {
+export async function deliveryUrl(ctx: AppContext, asset: MediaAssetRow, oidcToken?: string): Promise<string> {
+  if (asset.access === 'private' && privateStoreMode(ctx)) {
     const validUntil = Date.now() + 10 * 60 * 1000;
-    const signed = await issueSignedToken({ token: ctx.config.blobPrivateToken, pathname: asset.pathname, operations: ['get'], validUntil });
+    const signed = await issueSignedToken({ ...privateStoreAuth(ctx, oidcToken), pathname: asset.pathname, operations: ['get'], validUntil });
     const { presignedUrl } = await presignUrl(signed, { operation: 'get', pathname: asset.pathname, access: 'private', validUntil });
     return presignedUrl;
   }

@@ -13,6 +13,7 @@ import { getCreatorBalance } from '../services/payouts.ts';
 import { adminAreaGuard, hasPermission, requirePermission } from '../services/roles.ts';
 import { getSettings } from '../services/settings.ts';
 import { publishMedia } from './media.ts';
+import { privateStoreMode } from '../services/media.ts';
 
 /**
  * Staff operations added for the implementation document: reports and takedowns,
@@ -704,7 +705,7 @@ export function createAdminOpsRouter(ctx: AppContext): Router {
         ownerName: m.owner_name,
         usedIn: [],
       })),
-      privateStore: Boolean(ctx.config.blobPrivateToken),
+      privateStore: privateStoreMode(ctx) !== null,
     });
   });
 

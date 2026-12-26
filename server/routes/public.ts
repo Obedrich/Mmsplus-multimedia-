@@ -5,6 +5,7 @@ import { type AuthedRequest, requireAuth } from '../auth.ts';
 import type { AppContext } from '../context.ts';
 import { HttpError, naira } from '../http.ts';
 import { getSettings } from '../services/settings.ts';
+import { privateStoreMode } from '../services/media.ts';
 
 export interface PackageRow {
   id: string;
@@ -64,7 +65,8 @@ export function createPublicRouter(ctx: AppContext): Router {
       adFrequencyCap: s.adFrequencyCap,
       maxVideoMb: s.maxVideoMb,
       maxDocumentMb: s.maxDocumentMb,
-      privateMediaEnabled: Boolean(ctx.config.blobPrivateToken),
+      privateMediaEnabled: privateStoreMode(ctx) !== null,
+      privateUploadPresigned: privateStoreMode(ctx) === 'oidc',
       paymentsEnabled: ctx.paystack.configured,
       uploadsEnabled: Boolean(ctx.config.blobToken),
     });

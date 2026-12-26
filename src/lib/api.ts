@@ -123,6 +123,8 @@ export interface PublicSettings {
   maxVideoMb: number;
   maxDocumentMb: number;
   privateMediaEnabled: boolean;
+  /** The private store uses presigned uploads (connected with a store id and OIDC). */
+  privateUploadPresigned: boolean;
   paymentsEnabled: boolean;
   uploadsEnabled: boolean;
 }

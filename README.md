@@ -58,7 +58,7 @@ The project deploys as static files plus one Node function for `/api`, using `np
 2. **Add a Neon database** from the Vercel Marketplace (Storage → Neon) and connect it to the project. This sets `DATABASE_URL`.
 3. **Add two Blob stores** (Storage → Blob):
    - a public one for cover images and ad images. This sets `BLOB_READ_WRITE_TOKEN`.
-   - a private one for paid videos, PDFs and captions. Copy its read-write token into `BLOB_PRIVATE_READ_WRITE_TOKEN`. Readers then get short-lived signed links once they have paid.
+   - a private one for paid videos, PDFs and captions. Connect it with the environment variable prefix `BLOB_PRIVATE`, which sets `BLOB_PRIVATE_STORE_ID` and `BLOB_PRIVATE_WEBHOOK_PUBLIC_KEY` (a store connected the older way gives `BLOB_PRIVATE_READ_WRITE_TOKEN` instead; either works). Readers then get short-lived signed links once they have paid.
 4. **Set environment variables** (see `.env.example` for all of them):
    - `SESSION_SECRET`: `openssl rand -base64 48`
    - `CRON_SECRET`: `openssl rand -hex 24`

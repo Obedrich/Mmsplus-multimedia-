@@ -133,7 +133,7 @@ export function createMediaRouter(ctx: AppContext): Router {
     }
     if (!allowed) throw new HttpError(403, 'Unlock the story to open this media.');
     res.setHeader('Cache-Control', 'private, no-store');
-    res.redirect(302, await deliveryUrl(ctx, asset));
+    res.redirect(302, await deliveryUrl(ctx, asset, req.header('x-vercel-oidc-token') ?? undefined));
   });
 
   return router;
