@@ -6,6 +6,7 @@ import { generateReferralCode } from '../routes/auth.ts';
 import { getSettings } from '../services/settings.ts';
 import { ensureWallet, grantPromoCredits, grantVerifiedPayment, unlockArticle, type PaymentRow } from '../services/wallet.ts';
 import { SEED_ARTICLES } from './articles.ts';
+import { seedDocumentFeatures } from './features.ts';
 
 /**
  * Demo data for local development and preview deployments. Built through the
@@ -164,10 +165,17 @@ export async function seedDemoData(db: Db, opts: { password?: string; log?: (msg
     [makeId('frd')]
   );
 
-  log(`Demo data seeded: ${allUsers.length} users, ${SEED_ARTICLES.length} articles.`);
+  await seedDocumentFeatures(db, passwordHash);
+
+  log(`Demo data seeded: ${allUsers.length + 3} users, ${SEED_ARTICLES.length + 3} articles.`);
   return {
     seeded: true,
     password,
-    accounts: PERSONAS.map((p) => ({ email: p.email, role: p.role })),
+    accounts: [
+      ...PERSONAS.map((p) => ({ email: p.email, role: p.role as string })),
+      { email: 'editor@mmsplus.ng', role: 'editor' },
+      { email: 'finance@mmsplus.ng', role: 'finance' },
+      { email: 'advertiser@mmsplus.ng', role: 'advertiser' },
+    ],
   };
 }

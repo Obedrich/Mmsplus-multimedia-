@@ -2,16 +2,19 @@ import type { AppConfig } from './config.ts';
 import type { AppContext } from './context.ts';
 import type { Db } from './db/index.ts';
 import { createEmailService } from './services/email.ts';
+import { withInAppNotifications } from './services/notify.ts';
 import { createPaystackClient } from './services/paystack.ts';
 
 /** Builds the request context from config and a database connection. */
 export function createContext(config: AppConfig, db: Db, overrides: Partial<AppContext> = {}): AppContext {
+  const email = overrides.email ?? createEmailService(db, { apiKey: config.resendApiKey, from: config.emailFrom, appUrl: config.appUrl });
   return {
     db,
     config,
     paystack: createPaystackClient(config.paystackSecretKey),
-    email: createEmailService(db, { apiKey: config.resendApiKey, from: config.emailFrom }),
     now: () => new Date(),
     ...overrides,
+    // Every transactional email also lands in the recipient's notification centre.
+    email: withInAppNotifications(db, email),
   };
 }

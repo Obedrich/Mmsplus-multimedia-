@@ -2,42 +2,269 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * MMS PLUS design tokens. Colours are CSS variables so one class (bg-surface,
+ * text-ink, border-line…) works in both light and dark mode.
+ */
+:root {
+  --canvas: #f4f1e9;
+  --surface: #ffffff;
+  --surface-2: #eeeae0;
+  --surface-3: #e5dfd1;
+  --ink: #0b1630;
+  --ink-2: #3d475b;
+  --ink-3: #697184;
+  --ink-4: #9ba1ad;
+  --line: #e2dccf;
+  --line-2: #cdc5b3;
+  --navy: #0b1933;
+  --navy-2: #132548;
+  --brass: #d4af37;
+  --brass-hover: #e2c158;
+  --brass-ink: #86650f;
+  --brass-soft: #f5ecd2;
+  /* Chart bars: a brass step that keeps 3:1 against the surface (validated). */
+  --chart-bar: #a8841c;
+  --primary: #0b1933;
+  --primary-hover: #182d55;
+  --on-primary: #f7f0dc;
+  --positive: #1e7a4c;
+  --positive-soft: #e2f0e7;
+  --negative: #b42318;
+  --negative-soft: #fbe8e6;
+  --caution: #9a5a06;
+  --caution-soft: #faefda;
+  --info: #1d4f91;
+  --info-soft: #e5edf8;
+  --focus: #0b1933;
+  color-scheme: light;
+}
+
+.dark {
+  --canvas: #070e1b;
+  --surface: #0d1627;
+  --surface-2: #131f35;
+  --surface-3: #1a2943;
+  --ink: #edf0f5;
+  --ink-2: #b3bccb;
+  --ink-3: #8592a8;
+  --ink-4: #5d6a81;
+  --line: #1b2840;
+  --line-2: #293a58;
+  --navy: #050b16;
+  --navy-2: #0c1830;
+  --brass: #d9b648;
+  --brass-hover: #e6c766;
+  --brass-ink: #e5c76b;
+  --brass-soft: #231f12;
+  --chart-bar: #b28f2a;
+  --primary: #e5c76b;
+  --primary-hover: #efd68a;
+  --on-primary: #0b1630;
+  --positive: #5cc08a;
+  --positive-soft: #0f271b;
+  --negative: #f2877c;
+  --negative-soft: #2c1414;
+  --caution: #e8b35a;
+  --caution-soft: #29200f;
+  --info: #8db4ec;
+  --info-soft: #111f37;
+  --focus: #e5c76b;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-chart-bar: var(--chart-bar);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-navy: var(--navy);
+  --color-navy-2: var(--navy-2);
+  --color-brass: var(--brass);
+  --color-brass-hover: var(--brass-hover);
+  --color-brass-ink: var(--brass-ink);
+  --color-brass-soft: var(--brass-soft);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-on-primary: var(--on-primary);
+  --color-positive: var(--positive);
+  --color-positive-soft: var(--positive-soft);
+  --color-negative: var(--negative);
+  --color-negative-soft: var(--negative-soft);
+  --color-caution: var(--caution);
+  --color-caution-soft: var(--caution-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+}
+
 @theme {
-  --font-serif: "Playfair Display", Georgia, Cambria, "Times New Roman", serif;
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  /* Fixed colours for always-dark surfaces such as the hero and footer. */
+  --color-paper: #f4f1e9;
+  --color-midnight: #0b1933;
+  --color-gold: #d4af37;
+  --color-gold-light: #ecd48a;
+  --color-mist: #a9b5c9;
+
+  --font-sans: "Schibsted Grotesk Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Newsreader Variable", "Iowan Old Style", Georgia, Cambria, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --container-page: 1240px;
+  --container-read: 680px;
+
+  --animate-fade-up: fade-up 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-route: route 2.4s linear infinite;
+  --animate-ping-slow: ping-slow 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes route {
+    to {
+      stroke-dashoffset: -24;
+    }
+  }
+  @keyframes ping-slow {
+    0% {
+      transform: scale(1);
+      opacity: 0.7;
+    }
+    80%,
+    100% {
+      transform: scale(2.6);
+      opacity: 0;
+    }
+  }
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    scroll-behavior: smooth;
+    background: var(--canvas);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "ss01", "cv11";
   }
 
-  h1, h2, h3, .font-editorial {
+  body {
+    background: var(--canvas);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-serif {
     font-family: var(--font-serif);
+    font-optical-sizing: auto;
+    letter-spacing: -0.012em;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--brass) 38%, transparent);
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  input[type="search"]::-webkit-search-cancel-button {
+    display: none;
   }
 }
 
-.tabular-nums {
+@utility eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+@utility tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Smooth focus rings for accessibility */
-:focus-visible {
-  outline: 2px solid #0B1933;
-  outline-offset: 2px;
+@utility text-balance {
+  text-wrap: balance;
 }
 
-.dark :focus-visible {
-  outline: 2px solid #D4AF37;
-  outline-offset: 2px;
+@utility text-pretty {
+  text-wrap: pretty;
+}
+
+/* Fine nautical grid for dark sections. */
+@utility bg-chart-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Very light paper grain, so large flat areas don't look digital. */
+@utility grain {
+  position: relative;
+  isolation: isolate;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.05;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
+}
+
+/* Reading progress and article typography helpers. */
+@utility reading {
+  font-family: var(--font-serif);
+  font-size: 1.1875rem;
+  line-height: 1.72;
+  font-optical-sizing: auto;
+  color: var(--ink);
+  @media (min-width: 640px) {
+    font-size: 1.25rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
+}
+
+/* Drop cap on the first paragraph of a story. */
+.dropcap > p:first-of-type::first-letter {
+  float: left;
+  font-family: var(--font-serif);
+  font-size: 4.1em;
+  line-height: 0.82;
+  font-weight: 500;
+  margin: 0.06em 0.09em 0 0;
+  color: var(--brass-ink);
 }

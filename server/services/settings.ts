@@ -22,6 +22,15 @@ export interface Settings {
   earningsHoldDays: number;
   autoPayoutsEnabled: boolean;
   refundRequestWindowDays: number;
+  lowBalanceThresholdCredits: number;
+  /** 0 means promotional credits never expire. Purchased credits never expire. */
+  promoCreditExpiryDays: number;
+  promotionCpmKobo: number;
+  adCpmKobo: number;
+  campaignMinBudgetKobo: number;
+  adFrequencyCap: number;
+  maxVideoMb: number;
+  maxDocumentMb: number;
 }
 
 function num(value: string | undefined, fallback: number): number {
@@ -49,6 +58,14 @@ export async function getSettings(q: Queryable): Promise<Settings> {
     earningsHoldDays: num(map.get('earnings_hold_days'), DEFAULT_EARNINGS_HOLD_DAYS),
     autoPayoutsEnabled: map.get('auto_payouts_enabled') === 'true',
     refundRequestWindowDays: num(map.get('refund_request_window_days'), DEFAULT_REFUND_REQUEST_WINDOW_DAYS),
+    lowBalanceThresholdCredits: num(map.get('low_balance_threshold_credits'), 15),
+    promoCreditExpiryDays: num(map.get('promo_credit_expiry_days'), 0),
+    promotionCpmKobo: num(map.get('promotion_cpm_kobo'), 150000),
+    adCpmKobo: num(map.get('ad_cpm_kobo'), 250000),
+    campaignMinBudgetKobo: num(map.get('campaign_min_budget_kobo'), 500000),
+    adFrequencyCap: num(map.get('ad_frequency_cap'), 3),
+    maxVideoMb: num(map.get('max_video_mb'), 200),
+    maxDocumentMb: num(map.get('max_document_mb'), 25),
   };
 }
 
@@ -60,7 +77,9 @@ export async function setSetting(q: Queryable, key: string, value: string): Prom
   );
 }
 
-export function creditCost(settings: Settings, category: ArticleCategory): number {
+/** Credits to unlock an item: its own price if an admin set one, otherwise its category price. */
+export function creditCost(settings: Settings, category: ArticleCategory, priceOverride?: number | null): number {
+  if (priceOverride && priceOverride > 0) return priceOverride;
   return settings.categoryCredits[category] ?? 15;
 }
 
@@ -77,5 +96,13 @@ export function toAdminSettings(s: Settings): AdminSettings {
     earningsHoldDays: s.earningsHoldDays,
     autoPayoutsEnabled: s.autoPayoutsEnabled,
     refundRequestWindowDays: s.refundRequestWindowDays,
+    lowBalanceThresholdCredits: s.lowBalanceThresholdCredits,
+    promoCreditExpiryDays: s.promoCreditExpiryDays,
+    promotionCpmNaira: naira(s.promotionCpmKobo),
+    adCpmNaira: naira(s.adCpmKobo),
+    campaignMinBudgetNaira: naira(s.campaignMinBudgetKobo),
+    adFrequencyCap: s.adFrequencyCap,
+    maxVideoMb: s.maxVideoMb,
+    maxDocumentMb: s.maxDocumentMb,
   };
 }

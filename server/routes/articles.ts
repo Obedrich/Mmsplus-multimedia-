@@ -5,21 +5,31 @@ import { ARTICLE_CATEGORIES } from '../../src/types/mms.ts';
 import { type AuthedRequest, requireAuth } from '../auth.ts';
 import type { AppContext } from '../context.ts';
 import { HttpError, makeId, parse } from '../http.ts';
-import { getArticleForViewer, listPublished, loadViewerState, toSummary, SUMMARY_COLUMNS } from '../services/articles.ts';
+import { getArticleForViewer, listPublished, loadViewerState, toSummary, SUMMARY_COLUMNS, type MediaSigner } from '../services/articles.ts';
+import { signedMediaPath } from '../services/media.ts';
+import { notify } from '../services/notify.ts';
+import { hasPermission } from '../services/roles.ts';
 import { rateLimit, recordFraudSignals } from '../services/guards.ts';
 import { getSettings } from '../services/settings.ts';
-import { getWalletSummary, unlockArticle, type ArticleRow } from '../services/wallet.ts';
+import { getWalletSummary, refundUnlock, unlockArticle, type ArticleRow } from '../services/wallet.ts';
 
 const catalogQuery = z.object({
   q: z.string().trim().max(120).optional(),
   category: z.enum(ARTICLE_CATEGORIES as [string, ...string[]]).optional(),
   author: z.string().max(80).optional(),
+  type: z.enum(['article', 'photo', 'video', 'report']).optional(),
+  tag: z.string().trim().max(40).optional(),
+  free: z.enum(['1', 'true']).optional(),
+  following: z.enum(['1', 'true']).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(24),
   offset: z.coerce.number().int().min(0).default(0),
 });
 
 export function createArticlesRouter(ctx: AppContext): Router {
   const router = Router();
+  const viewerOf = (req: AuthedRequest) =>
+    req.authUser ? { id: req.authUser.id, role: req.authUser.role, moderator: hasPermission(req, 'moderation') } : null;
+  const signerFor = (req: AuthedRequest): MediaSigner => ({ sign: (assetId) => signedMediaPath(ctx, assetId, req.authUser?.id ?? null) });
 
   router.get('/articles', async (req: AuthedRequest, res) => {
     const query = parse(catalogQuery, req.query);
@@ -28,6 +38,10 @@ export function createArticlesRouter(ctx: AppContext): Router {
       q: query.q || undefined,
       category: query.category as never,
       authorId: query.author,
+      contentType: query.type,
+      tag: query.tag || undefined,
+      freeOnly: Boolean(query.free),
+      followingOf: query.following ? (req.authUser?.id ?? '__nobody__') : undefined,
       limit: query.limit,
       offset: query.offset,
     });
@@ -36,9 +50,9 @@ export function createArticlesRouter(ctx: AppContext): Router {
 
   router.get('/articles/:idOrSlug', async (req: AuthedRequest, res) => {
     const settings = await getSettings(ctx.db);
-    const viewer = req.authUser ? { id: req.authUser.id, role: req.authUser.role } : null;
+    const viewer = viewerOf(req);
     const wallet = viewer ? await getWalletSummary(ctx.db, viewer.id, settings) : null;
-    const article = await getArticleForViewer(ctx.db, settings, String(req.params.idOrSlug), viewer, wallet);
+    const article = await getArticleForViewer(ctx.db, settings, String(req.params.idOrSlug), viewer, wallet, signerFor(req));
     if (!article) throw new HttpError(404, 'Article not found.');
     res.json({ article });
   });
@@ -48,7 +62,40 @@ export function createArticlesRouter(ctx: AppContext): Router {
     await rateLimit(ctx.db, `unlock:${userId}`, 30, 60);
     const outcome = await unlockArticle(ctx.db, userId, String(req.params.idOrSlug));
     const settings = await getSettings(ctx.db);
-    const article = await getArticleForViewer(ctx.db, settings, outcome.article.id, { id: userId, role: req.authUser!.role }, outcome.wallet);
+    let article: Awaited<ReturnType<typeof getArticleForViewer>>;
+    try {
+      article = await getArticleForViewer(ctx.db, settings, outcome.article.id, viewerOf(req), outcome.wallet, signerFor(req));
+      if (!article || article.fullContent === null) throw new Error('Unlocked story did not load');
+    } catch (err) {
+      // A confirmed platform error after charging: give the credits straight back.
+      if (outcome.kind === 'unlocked') {
+        await ctx.db.tx((q) => refundUnlock(q, outcome.readingTxId, `Restored automatically: “${outcome.article.title}” failed to load`, 'platform_error_restore'));
+        console.error('[unlock] story failed to load after charge; credits restored', outcome.readingTxId, err);
+        throw new HttpError(503, 'The story failed to load, so your credits were returned. Please try again in a moment.');
+      }
+      throw err;
+    }
+    if (outcome.kind === 'unlocked') {
+      await notify(ctx.db, userId, 'article_unlocked', {
+        title: `Unlocked: ${outcome.article.title}`,
+        body: `${outcome.creditsCharged} credits deducted. It stays in your library.`,
+        link: `/articles/${outcome.article.slug}`,
+      });
+      if (outcome.wallet.isExhausted) {
+        await notify(ctx.db, userId, 'credits_exhausted', {
+          title: 'You have used all your credits',
+          body: 'Free previews stay open. Top up to unlock full stories.',
+          link: '/wallet',
+        });
+      } else if (outcome.wallet.isLowBalance && outcome.wallet.totalCredits + outcome.creditsCharged > outcome.wallet.lowBalanceThreshold) {
+        // Only when this unlock took the balance across the threshold, not on every unlock after.
+        await notify(ctx.db, userId, 'low_balance', {
+          title: `${outcome.wallet.totalCredits} credits left`,
+          body: `Your balance is at or below ${outcome.wallet.lowBalanceThreshold} credits.`,
+          link: '/wallet',
+        });
+      }
+    }
     res.json({
       alreadyUnlocked: outcome.kind === 'already_unlocked',
       readingTxId: outcome.readingTxId,
@@ -198,9 +245,21 @@ export function createArticlesRouter(ctx: AppContext): Router {
 
   // Author profiles
   router.get('/authors/:id', async (req: AuthedRequest, res) => {
-    const author = await ctx.db.one<{ id: string; name: string; bio: string; role: UserRole; avatar_url: string | null; created_at: string }>(
-      "SELECT id, name, bio, role, avatar_url, created_at FROM users WHERE id = $1 AND role IN ('creator', 'publisher', 'admin') AND status = 'active'",
-      [String(req.params.id)]
+    const author = await ctx.db.one<{
+      id: string;
+      name: string;
+      bio: string;
+      role: UserRole;
+      avatar_url: string | null;
+      created_at: string;
+      followers: number;
+      following: boolean;
+    }>(
+      `SELECT id, name, bio, role, avatar_url, created_at,
+         (SELECT count(*)::int FROM follows WHERE creator_id = users.id) AS followers,
+         EXISTS (SELECT 1 FROM follows WHERE creator_id = users.id AND follower_id = $2) AS following
+       FROM users WHERE id = $1 AND role IN ('creator', 'publisher', 'admin') AND status = 'active'`,
+      [String(req.params.id), req.authUser?.id ?? '']
     );
     if (!author) throw new HttpError(404, 'Author not found.');
     const settings = await getSettings(ctx.db);
@@ -217,6 +276,8 @@ export function createArticlesRouter(ctx: AppContext): Router {
       avatarUrl: author.avatar_url,
       joinedAt: author.created_at,
       articleCount: total,
+      followers: author.followers,
+      following: author.following,
     };
     res.json({ author: profile, articles });
   });

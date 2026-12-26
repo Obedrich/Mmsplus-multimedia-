@@ -63,16 +63,16 @@ export function MarkdownEditor({
   ];
 
   return (
-    <div className="rounded-lg border border-[#D6CEBE] dark:border-[#24365A] bg-white dark:bg-[#091326] overflow-hidden">
-      <div className="flex flex-wrap items-center gap-1 border-b border-[#E5E0D5] dark:border-[#1E2E4A] px-2 py-1.5 bg-[#FAF8F3] dark:bg-[#0E192E]">
-        <div className="flex rounded-md border border-[#D6CEBE] dark:border-[#24365A] overflow-hidden mr-2">
+    <div className="rounded-lg border border-line-2 bg-surface overflow-hidden transition-[border-color,box-shadow] focus-within:border-ink-3 focus-within:ring-4 focus-within:ring-ink/5 dark:focus-within:border-brass/60 dark:focus-within:ring-brass/10">
+      <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2 py-1.5 bg-surface-2/50">
+        <div className="flex rounded-md bg-surface-2 p-0.5 mr-2" role="group" aria-label="Editor mode">
           {(['write', 'preview'] as const).map((m) => (
             <button
               key={m}
               type="button"
               onClick={() => setMode(m)}
               aria-pressed={mode === m}
-              className={`px-2.5 py-1 text-xs font-semibold capitalize cursor-pointer ${mode === m ? 'bg-[#0B1933] text-[#F5E6B8] dark:bg-[#D4AF37] dark:text-[#0B1933]' : ''}`}
+              className={`px-2.5 py-1 rounded text-xs font-semibold capitalize cursor-pointer transition-colors ${mode === m ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}`}
             >
               {m}
             </button>
@@ -80,7 +80,14 @@ export function MarkdownEditor({
         </div>
         {mode === 'write' &&
           tools.map((t) => (
-            <button key={t.label} type="button" title={t.label} aria-label={t.label} onClick={t.run} className="p-1.5 rounded hover:bg-[#F1ECE1] dark:hover:bg-[#13223D] cursor-pointer">
+            <button
+              key={t.label}
+              type="button"
+              title={t.label}
+              aria-label={t.label}
+              onClick={t.run}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-md text-ink-3 hover:text-ink hover:bg-surface-2 cursor-pointer"
+            >
               <t.icon className="w-4 h-4" />
             </button>
           ))}
@@ -98,13 +105,14 @@ export function MarkdownEditor({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-3 py-2.5 text-sm font-mono leading-relaxed bg-transparent focus:outline-none resize-y"
+          className="block w-full px-4 py-3.5 font-serif text-[17px] leading-[1.7] text-ink placeholder:text-ink-4 bg-transparent focus:outline-none resize-y"
         />
       ) : (
-        <div className="px-4 py-2 min-h-[12rem]">{value.trim() ? <Markdown>{value}</Markdown> : <p className="py-6 text-sm text-[#9CA3AF]">Nothing to preview yet.</p>}</div>
+        <div className="px-5 py-3 min-h-[12rem]">{value.trim() ? <Markdown>{value}</Markdown> : <p className="py-6 text-sm text-ink-4">Nothing to preview yet.</p>}</div>
       )}
-      <div className="px-3 py-1.5 text-[11px] text-[#6B7280] dark:text-[#94A3B8] border-t border-[#E5E0D5] dark:border-[#1E2E4A]">
-        Markdown: **bold**, _italic_, ## heading, &gt; quote, - list, [link](https://…)
+      <div className="flex flex-wrap justify-between gap-2 px-3 py-1.5 text-[11px] text-ink-3 border-t border-line font-mono">
+        <span>**bold** · _italic_ · ## heading · &gt; quote · - list · [link](https://…)</span>
+        <span>{value.trim() ? value.trim().split(/\s+/).length.toLocaleString('en-NG') : 0} words</span>
       </div>
     </div>
   );

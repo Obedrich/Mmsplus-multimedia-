@@ -56,7 +56,8 @@ export function injectMeta(template: string, meta: PageMeta): string {
 export function createSeoRouter(ctx: AppContext, loadTemplate: TemplateLoader): Router {
   const router = Router();
   const base = ctx.config.appUrl;
-  const logo = `${base}/assets/aistudio/IMG-20260827-WA0018_50fdf8d8.jpg`;
+  const logo = `${base}/logo-512.png`;
+  const shareImage = `${base}/og-image.png`;
 
   const send = async (req: Request, res: Response, meta: PageMeta, status = 200) => {
     const html = injectMeta(await loadTemplate(req.originalUrl), meta);
@@ -92,7 +93,7 @@ export function createSeoRouter(ctx: AppContext, loadTemplate: TemplateLoader): 
       title: `${a.title} — MMS PLUS`,
       description: clip(a.subtitle || a.preview_content, 200),
       url,
-      image: a.cover_image_url ?? logo,
+      image: a.cover_image_url ?? shareImage,
       type: 'article',
       jsonLd: {
         '@context': 'https://schema.org',
@@ -126,7 +127,7 @@ export function createSeoRouter(ctx: AppContext, loadTemplate: TemplateLoader): 
       title: `${u.name} — MMS PLUS`,
       description: clip(u.bio || `Read stories by ${u.name} on MMS PLUS.`, 200),
       url: `${base}/authors/${u.id}`,
-      image: u.avatar_url ?? logo,
+      image: u.avatar_url ?? shareImage,
       type: 'profile',
       jsonLd: { '@context': 'https://schema.org', '@type': 'Person', name: u.name, description: u.bio || undefined, url: `${base}/authors/${u.id}` },
     });

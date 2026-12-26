@@ -16,6 +16,9 @@
     "clean": "rm -rf dist .vercel/output"
   },
   "dependencies": {
+    "@fontsource-variable/newsreader": "^6.0.0",
+    "@fontsource-variable/schibsted-grotesk": "^6.0.0",
+    "@fontsource/ibm-plex-mono": "^6.0.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vercel/blob": "^3.0.1",
     "@vercel/functions": "^4.0.8",

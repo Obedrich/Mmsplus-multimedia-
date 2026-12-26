@@ -94,16 +94,19 @@ function render(m: EmailTemplate): { subject: string; lines: string[]; cta?: { l
   }
 }
 
-function toHtml(r: ReturnType<typeof render>): string {
+function toHtml(r: ReturnType<typeof render>, appUrl: string): string {
   const paras = r.lines.map((l) => `<p style="margin:0 0 14px;line-height:1.6">${esc(l)}</p>`).join('');
   const button = r.cta
     ? `<p style="margin:24px 0"><a href="${esc(r.cta.href)}" style="background:#0B1933;color:#F5D061;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">${esc(r.cta.label)}</a></p>
        <p style="font-size:12px;color:#6B7280">Or paste this link into your browser: ${esc(r.cta.href)}</p>`
     : '';
-  return `<!doctype html><html><body style="margin:0;padding:24px;background:#FAF8F3;font-family:Arial,sans-serif;color:#111827">
-    <div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #E5E0D5;border-radius:12px;padding:28px">
-      <div style="font-family:Georgia,serif;font-size:20px;font-weight:bold;color:#0B1933;margin-bottom:20px">MMS <span style="color:#B8860B">PLUS</span></div>
-      ${paras}${button}
+  const logo = `${appUrl.replace(/\/$/, '')}/brand/logo.png`;
+  return `<!doctype html><html><body style="margin:0;padding:24px;background:#F4F1E9;font-family:Arial,sans-serif;color:#111827">
+    <div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #E5E0D5;border-radius:12px;overflow:hidden">
+      <div style="background:#0B1933;padding:22px 28px;text-align:center">
+        <img src="${esc(logo)}" width="132" height="104" alt="MMS PLUS" style="display:inline-block;border:0;color:#D4AF37;font:bold 18px Georgia,serif" />
+      </div>
+      <div style="padding:28px">${paras}${button}</div>
     </div></body></html>`;
 }
 
@@ -113,7 +116,7 @@ function toText(r: ReturnType<typeof render>): string {
 
 export function createEmailService(
   db: Db,
-  opts: { apiKey: string | null; from: string },
+  opts: { apiKey: string | null; from: string; appUrl?: string },
   fetchImpl: typeof fetch = fetch
 ): EmailService {
   return {
@@ -133,7 +136,7 @@ export function createEmailService(
               from: opts.from,
               to: [to],
               subject: rendered.subject,
-              html: toHtml(rendered),
+              html: toHtml(rendered, opts.appUrl ?? 'https://www.mmsplus.online'),
               text: toText(rendered),
             }),
             signal: AbortSignal.timeout(15_000),

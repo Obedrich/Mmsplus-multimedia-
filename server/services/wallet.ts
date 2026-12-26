@@ -1,8 +1,9 @@
-import { planCreditConsumption } from '../../src/lib/walletEngine.ts';
+import { calculateRevenueSplit, planCreditConsumption } from '../../src/lib/walletEngine.ts';
 import type { ArticleCategory, WalletSummary } from '../../src/types/mms.ts';
 import type { Db, Queryable } from '../db/index.ts';
 import { isUniqueViolation } from '../db/index.ts';
 import { HttpError, makeId, makeRef, naira } from '../http.ts';
+import { notify } from './notify.ts';
 import { creditCost, getSettings, type Settings } from './settings.ts';
 
 /**
@@ -14,7 +15,48 @@ import { creditCost, getSettings, type Settings } from './settings.ts';
 interface WalletRow {
   purchased_credits: number;
   promo_credits: number;
+  /** Naira value (kobo) of the purchased credits still held, at the prices they were bought at. */
+  purchased_value_kobo: number | string;
   updated_at: string;
+}
+
+const WALLET_COLUMNS = 'purchased_credits, promo_credits, purchased_value_kobo, updated_at';
+
+/** Value of `used` purchased credits out of `held`, at the wallet's average purchase price. */
+export function valueOfPurchasedCredits(held: number, heldValueKobo: number, used: number): number {
+  if (used <= 0 || held <= 0) return 0;
+  if (used >= held) return heldValueKobo;
+  return Math.round((heldValueKobo * used) / held);
+}
+
+function promoExpiry(settings: Settings): string | null {
+  return settings.promoCreditExpiryDays > 0 ? new Date(Date.now() + settings.promoCreditExpiryDays * 86_400_000).toISOString() : null;
+}
+
+/** Adds a promotional lot; expiry follows the admin setting at the time of the grant. */
+async function addPromoLot(q: Queryable, userId: string, credits: number, sourceRef: string, settings: Settings) {
+  if (credits <= 0) return;
+  await q.query(
+    'INSERT INTO promo_credit_lots (id, user_id, source_ref, credits, remaining, expires_at) VALUES ($1, $2, $3, $4, $4, $5)',
+    [makeId('pcl'), userId, sourceRef, credits, promoExpiry(settings)]
+  );
+}
+
+/** Takes promotional credits from the lots that expire first. */
+async function consumePromoLots(q: Queryable, userId: string, credits: number) {
+  let left = credits;
+  if (left <= 0) return;
+  const lots = await q.query<{ id: string; remaining: number }>(
+    `SELECT id, remaining FROM promo_credit_lots WHERE user_id = $1 AND remaining > 0
+     ORDER BY expires_at ASC NULLS LAST, created_at ASC FOR UPDATE`,
+    [userId]
+  );
+  for (const lot of lots) {
+    if (left <= 0) break;
+    const take = Math.min(lot.remaining, left);
+    await q.query('UPDATE promo_credit_lots SET remaining = remaining - $1 WHERE id = $2', [take, lot.id]);
+    left -= take;
+  }
 }
 
 export async function ensureWallet(q: Queryable, userId: string): Promise<void> {
@@ -23,10 +65,7 @@ export async function ensureWallet(q: Queryable, userId: string): Promise<void> 
 
 async function lockWallet(q: Queryable, userId: string): Promise<WalletRow> {
   await ensureWallet(q, userId);
-  const row = await q.one<WalletRow>(
-    'SELECT purchased_credits, promo_credits, updated_at FROM reader_wallets WHERE user_id = $1 FOR UPDATE',
-    [userId]
-  );
+  const row = await q.one<WalletRow>(`SELECT ${WALLET_COLUMNS} FROM reader_wallets WHERE user_id = $1 FOR UPDATE`, [userId]);
   return row!;
 }
 
@@ -40,43 +79,54 @@ export function summarizeWallet(userId: string, row: WalletRow | undefined, sett
     promoCredits,
     totalCredits,
     creditValueNaira: naira(settings.creditValueKobo),
-    // Only purchased credits carry money value.
-    monetaryEquivalentNaira: naira(purchasedCredits * settings.creditValueKobo),
+    // Only purchased credits carry money value, at the price they were bought at.
+    monetaryEquivalentNaira: naira(Number(row?.purchased_value_kobo ?? 0)),
     isExhausted: totalCredits === 0,
-    isLowBalance: totalCredits > 0 && totalCredits <= 15,
+    isLowBalance: totalCredits > 0 && totalCredits <= settings.lowBalanceThresholdCredits,
+    lowBalanceThreshold: settings.lowBalanceThresholdCredits,
+    promoExpiring: null,
     updatedAt: row?.updated_at ?? new Date().toISOString(),
   };
 }
 
 export async function getWalletSummary(q: Queryable, userId: string, settings?: Settings): Promise<WalletSummary> {
   const s = settings ?? (await getSettings(q));
-  const row = await q.one<WalletRow>(
-    'SELECT purchased_credits, promo_credits, updated_at FROM reader_wallets WHERE user_id = $1',
-    [userId]
-  );
-  return summarizeWallet(userId, row, s);
+  const row = await q.one<WalletRow>(`SELECT ${WALLET_COLUMNS} FROM reader_wallets WHERE user_id = $1`, [userId]);
+  const summary = summarizeWallet(userId, row, s);
+  if (summary.promoCredits > 0) {
+    const next = await q.one<{ credits: number; expires_at: string }>(
+      `SELECT sum(remaining)::int AS credits, min(expires_at) AS expires_at FROM promo_credit_lots
+       WHERE user_id = $1 AND remaining > 0 AND expires_at IS NOT NULL
+         AND expires_at = (SELECT min(expires_at) FROM promo_credit_lots WHERE user_id = $1 AND remaining > 0 AND expires_at IS NOT NULL)`,
+      [userId]
+    );
+    if (next?.expires_at) summary.promoExpiring = { credits: next.credits, expiresAt: next.expires_at };
+  }
+  return summary;
 }
 
 async function writeWallet(
   q: Queryable,
   userId: string,
-  next: { purchased: number; promo: number },
+  next: { purchased: number; promo: number; valueKobo: number },
   ledger: {
     deltaPurchased: number;
     deltaPromo: number;
-    entryType: 'purchase' | 'promo_grant' | 'article_unlock' | 'refund_restore' | 'admin_adjustment';
+    /** Naira value (kobo) added or removed with the purchased credits. */
+    valueKobo: number;
+    entryType: 'purchase' | 'promo_grant' | 'article_unlock' | 'refund_restore' | 'admin_adjustment' | 'promo_expiry' | 'platform_error_restore';
     referenceId: string;
     description: string;
   }
 ) {
   await q.query(
-    'UPDATE reader_wallets SET purchased_credits = $1, promo_credits = $2, updated_at = now() WHERE user_id = $3',
-    [next.purchased, next.promo, userId]
+    'UPDATE reader_wallets SET purchased_credits = $1, promo_credits = $2, purchased_value_kobo = $3, updated_at = now() WHERE user_id = $4',
+    [next.purchased, next.promo, Math.max(0, next.valueKobo), userId]
   );
   await q.query(
     `INSERT INTO credit_ledger (id, entry_ref, user_id, delta_purchased, delta_promo,
-       balance_purchased_after, balance_promo_after, entry_type, reference_id, description)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+       balance_purchased_after, balance_promo_after, entry_type, reference_id, description, value_kobo)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       makeId('ldg'),
       makeRef('LDG'),
@@ -88,6 +138,7 @@ async function writeWallet(
       ledger.entryType,
       ledger.referenceId,
       ledger.description,
+      ledger.valueKobo,
     ]
   );
 }
@@ -101,8 +152,10 @@ export async function grantPromoCredits(
   opts: { reference?: string; paymentTxId?: string | null; packageId?: string | null } = {}
 ): Promise<{ reference: string; promoCredits: number }> {
   const wallet = await lockWallet(q, userId);
+  const settings = await getSettings(q);
   const reference = opts.reference ?? makeRef('MMS-PROMO');
   const nextPromo = wallet.promo_credits + credits;
+  await addPromoLot(q, userId, credits, reference, settings);
   await q.query(
     `INSERT INTO credit_transactions (id, transaction_ref, user_id, package_id, payment_tx_id, credits_added, amount_kobo, credit_type, status)
      VALUES ($1, $2, $3, $4, $5, $6, 0, 'promotional', 'completed')`,
@@ -111,8 +164,8 @@ export async function grantPromoCredits(
   await writeWallet(
     q,
     userId,
-    { purchased: wallet.purchased_credits, promo: nextPromo },
-    { deltaPurchased: 0, deltaPromo: credits, entryType: 'promo_grant', referenceId: reference, description }
+    { purchased: wallet.purchased_credits, promo: nextPromo, valueKobo: Number(wallet.purchased_value_kobo) },
+    { deltaPurchased: 0, deltaPromo: credits, valueKobo: 0, entryType: 'promo_grant', referenceId: reference, description }
   );
   return { reference, promoCredits: nextPromo };
 }
@@ -160,10 +213,13 @@ export async function grantVerifiedPayment(
   );
 
   const wallet = await lockWallet(q, payment.user_id);
+  // The credits keep the price paid for them, whatever the conversion rate is later.
   const next = {
     purchased: wallet.purchased_credits + payment.credits_to_grant,
     promo: wallet.promo_credits + payment.bonus_credits_to_grant,
+    valueKobo: Number(wallet.purchased_value_kobo) + payment.amount_kobo,
   };
+  await addPromoLot(q, payment.user_id, payment.bonus_credits_to_grant, `${payment.transaction_ref}-BONUS`, settings);
 
   await q.query(
     `INSERT INTO credit_transactions (id, transaction_ref, user_id, package_id, payment_tx_id, credits_added, amount_kobo, credit_type, status)
@@ -180,6 +236,7 @@ export async function grantVerifiedPayment(
   await writeWallet(q, payment.user_id, next, {
     deltaPurchased: payment.credits_to_grant,
     deltaPromo: payment.bonus_credits_to_grant,
+    valueKobo: payment.amount_kobo,
     entryType: 'purchase',
     referenceId: payment.transaction_ref,
     description: `Purchased ${payment.package_name} (${payment.credits_to_grant} credits · ₦${naira(payment.amount_kobo).toLocaleString('en-NG')})`,
@@ -225,12 +282,22 @@ export interface ArticleRow {
   preview_content: string;
   full_content: string;
   cover_image_url: string | null;
-  status: 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived';
+  status: 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived' | 'taken_down';
   review_note: string | null;
   published_at: string | null;
   is_featured: boolean;
   featured_rank: number;
   updated_at: string;
+  content_type: 'article' | 'photo' | 'video' | 'report';
+  access_type: 'free' | 'premium';
+  price_credits: number | null;
+  tags: string[];
+  source_references: string;
+  gallery: Array<{ url: string; caption: string; alt: string }>;
+  video: { source: 'upload' | 'youtube' | 'vimeo'; url?: string; assetId?: string; thumbnailUrl?: string | null; durationSeconds?: number | null; captionsAssetId?: string | null } | null;
+  attachment_asset_id: string | null;
+  rights_declared_at: string | null;
+  takedown_reason: string | null;
 }
 
 export type UnlockOutcome =
@@ -248,6 +315,7 @@ export async function unlockArticle(db: Db, userId: string, articleIdOrSlug: str
       );
       if (!article) throw new HttpError(404, 'Article not found.');
       if (article.author_id === userId) throw new HttpError(400, 'You wrote this story, so you can already read it in full.');
+      if (article.access_type === 'free') throw new HttpError(400, 'This story is free to read. No credits needed.');
 
       const wallet = await lockWallet(q, userId);
 
@@ -264,8 +332,13 @@ export async function unlockArticle(db: Db, userId: string, articleIdOrSlug: str
         };
       }
 
-      const cost = creditCost(settings, article.category);
+      const cost = creditCost(settings, article.category, article.price_credits);
       const plan = planCreditConsumption(wallet.purchased_credits, wallet.promo_credits, cost, settings.creditValueKobo);
+      if (plan.sufficient) {
+        // Value consumed is what the reader paid for these credits, not today's rate.
+        plan.monetaryValueKobo = valueOfPurchasedCredits(wallet.purchased_credits, Number(wallet.purchased_value_kobo), plan.purchasedCreditsUsed);
+        plan.revenueSplit = calculateRevenueSplit(plan.monetaryValueKobo);
+      }
       if (!plan.sufficient) {
         throw new HttpError(
           402,
@@ -289,13 +362,16 @@ export async function unlockArticle(db: Db, userId: string, articleIdOrSlug: str
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'unlocked')`,
         [makeId('unl'), readingTxId, userId, article.id, cost, plan.purchasedCreditsUsed, plan.promoCreditsUsed, plan.monetaryValueKobo]
       );
+      await consumePromoLots(q, userId, plan.promoCreditsUsed);
+      const valueAfter = Number(wallet.purchased_value_kobo) - plan.monetaryValueKobo;
       await writeWallet(
         q,
         userId,
-        { purchased: plan.remainingPurchasedCredits, promo: plan.remainingPromoCredits },
+        { purchased: plan.remainingPurchasedCredits, promo: plan.remainingPromoCredits, valueKobo: valueAfter },
         {
           deltaPurchased: -plan.purchasedCreditsUsed,
           deltaPromo: -plan.promoCreditsUsed,
+          valueKobo: -plan.monetaryValueKobo,
           entryType: 'article_unlock',
           referenceId: readingTxId,
           description: `Unlocked: ${article.title}`,
@@ -325,7 +401,7 @@ export async function unlockArticle(db: Db, userId: string, articleIdOrSlug: str
         creditsCharged: cost,
         wallet: summarizeWallet(
           userId,
-          { purchased_credits: plan.remainingPurchasedCredits, promo_credits: plan.remainingPromoCredits, updated_at: new Date().toISOString() },
+          { purchased_credits: plan.remainingPurchasedCredits, promo_credits: plan.remainingPromoCredits, purchased_value_kobo: valueAfter, updated_at: new Date().toISOString() },
           settings
         ),
         article,
@@ -352,7 +428,12 @@ export async function unlockArticle(db: Db, userId: string, articleIdOrSlug: str
  * Restores the credits of one unlock and reverses the creator's earning.
  * Run inside a transaction. Returns the credits restored.
  */
-export async function refundUnlock(q: Queryable, readingTxId: string, description: string): Promise<{ userId: string; credits: number; articleId: string }> {
+export async function refundUnlock(
+  q: Queryable,
+  readingTxId: string,
+  description: string,
+  entryType: 'refund_restore' | 'platform_error_restore' = 'refund_restore'
+): Promise<{ userId: string; credits: number; articleId: string }> {
   const unlock = await q.one<{
     id: string;
     user_id: string;
@@ -360,11 +441,14 @@ export async function refundUnlock(q: Queryable, readingTxId: string, descriptio
     credits_charged: number;
     purchased_credits_used: number;
     promo_credits_used: number;
+    monetary_value_kobo: number;
   }>("SELECT * FROM article_unlocks WHERE reading_tx_id = $1 AND status = 'unlocked' FOR UPDATE", [readingTxId]);
   if (!unlock) throw new HttpError(404, 'No active reading transaction with that ID.');
 
   const wallet = await lockWallet(q, unlock.user_id);
+  const settings = await getSettings(q);
   await q.query("UPDATE article_unlocks SET status = 'refunded', refunded_at = now() WHERE id = $1", [unlock.id]);
+  await addPromoLot(q, unlock.user_id, unlock.promo_credits_used, `${readingTxId}-RESTORE`, settings);
   await q.query("UPDATE creator_earnings SET status = 'reversed', reversed_at = now() WHERE reading_tx_id = $1", [readingTxId]);
   await writeWallet(
     q,
@@ -372,14 +456,78 @@ export async function refundUnlock(q: Queryable, readingTxId: string, descriptio
     {
       purchased: wallet.purchased_credits + unlock.purchased_credits_used,
       promo: wallet.promo_credits + unlock.promo_credits_used,
+      // The restored credits carry back exactly the value they were spent at.
+      valueKobo: Number(wallet.purchased_value_kobo) + unlock.monetary_value_kobo,
     },
     {
       deltaPurchased: unlock.purchased_credits_used,
       deltaPromo: unlock.promo_credits_used,
-      entryType: 'refund_restore',
+      valueKobo: unlock.monetary_value_kobo,
+      entryType,
       referenceId: readingTxId,
       description,
     }
   );
   return { userId: unlock.user_id, credits: unlock.credits_charged, articleId: unlock.article_id };
+}
+
+/**
+ * Removes promotional credits whose lot has passed its expiry date (daily job).
+ * Purchased credits never expire.
+ */
+export async function expirePromoCredits(db: Db): Promise<{ users: number; credits: number }> {
+  const due = await db.query<{ user_id: string }>(
+    'SELECT DISTINCT user_id FROM promo_credit_lots WHERE remaining > 0 AND expires_at IS NOT NULL AND expires_at <= now()'
+  );
+  let credits = 0;
+  for (const { user_id } of due) {
+    credits += await db.tx(async (q) => {
+      const wallet = await lockWallet(q, user_id);
+      const lots = await q.query<{ id: string; remaining: number }>(
+        'SELECT id, remaining FROM promo_credit_lots WHERE user_id = $1 AND remaining > 0 AND expires_at <= now() FOR UPDATE',
+        [user_id]
+      );
+      const expiring = Math.min(wallet.promo_credits, lots.reduce((n, l) => n + l.remaining, 0));
+      await q.query('UPDATE promo_credit_lots SET remaining = 0 WHERE id = ANY($1)', [lots.map((l) => l.id)]);
+      if (expiring <= 0) return 0;
+      await writeWallet(
+        q,
+        user_id,
+        { purchased: wallet.purchased_credits, promo: wallet.promo_credits - expiring, valueKobo: Number(wallet.purchased_value_kobo) },
+        {
+          deltaPurchased: 0,
+          deltaPromo: -expiring,
+          valueKobo: 0,
+          entryType: 'promo_expiry',
+          referenceId: makeRef('EXP'),
+          description: `${expiring} bonus credit${expiring === 1 ? '' : 's'} expired`,
+        }
+      );
+      return expiring;
+    });
+  }
+  return { users: due.length, credits };
+}
+
+/** Tells readers a week ahead when bonus credits are about to expire (daily job; once per lot). */
+export async function remindExpiringPromoCredits(db: Db): Promise<number> {
+  const due = await db.query<{ user_id: string; credits: number; expires_at: string }>(
+    `UPDATE promo_credit_lots SET reminded_at = now()
+     WHERE remaining > 0 AND expires_at IS NOT NULL AND expires_at <= now() + interval '7 days' AND expires_at > now()
+       AND reminded_at IS NULL
+     RETURNING user_id, remaining AS credits, expires_at`
+  );
+  const byUser = new Map<string, { credits: number; expiresAt: string }>();
+  for (const d of due) {
+    const prev = byUser.get(d.user_id);
+    byUser.set(d.user_id, { credits: (prev?.credits ?? 0) + d.credits, expiresAt: prev && prev.expiresAt < d.expires_at ? prev.expiresAt : d.expires_at });
+  }
+  for (const [userId, v] of byUser) {
+    await notify(db, userId, 'promo_expiring', {
+      title: `${v.credits} bonus credits expire soon`,
+      body: `Use them by ${new Date(v.expiresAt).toLocaleDateString('en-NG', { day: 'numeric', month: 'long' })}. Purchased credits never expire.`,
+      link: '/',
+    });
+  }
+  return byUser.size;
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Card, Field, Input, Table } from '../../components/ui.tsx';
+import { Badge, Button, Card, Field, Input, Table } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
 import { naira } from '../../lib/format.ts';
 import { ARTICLE_CATEGORIES, type AdminOverviewData, type AdminSettings, type ArticleCategory } from '../../types/mms.ts';
@@ -25,6 +25,14 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
           earningsHoldDays: s.earningsHoldDays,
           autoPayoutsEnabled: s.autoPayoutsEnabled,
           refundRequestWindowDays: s.refundRequestWindowDays,
+          lowBalanceThresholdCredits: s.lowBalanceThresholdCredits,
+          promoCreditExpiryDays: s.promoCreditExpiryDays,
+          promotionCpmNaira: s.promotionCpmNaira,
+          adCpmNaira: s.adCpmNaira,
+          campaignMinBudgetNaira: s.campaignMinBudgetNaira,
+          adFrequencyCap: s.adFrequencyCap,
+          maxVideoMb: s.maxVideoMb,
+          maxDocumentMb: s.maxDocumentMb,
         }),
       'Settings saved.'
     );
@@ -33,7 +41,7 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
     <div className="space-y-6">
       {feedback}
       <Card className="p-5">
-        <h2 className="text-lg font-bold mb-4">Pricing</h2>
+        <h2 className="font-sans text-[15px] font-semibold text-ink mb-4">Pricing</h2>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <Field label="Value of one credit (₦)" hint="Changes what new purchases are worth when readers unlock.">
             {(id) => <Input id={id} type="number" min={1} step="0.5" value={s.creditValueNaira} onChange={(e) => set('creditValueNaira', num(e.target.value))} />}
@@ -55,7 +63,7 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
       </Card>
 
       <Card className="p-5">
-        <h2 className="text-lg font-bold mb-4">Referrals, payouts and content</h2>
+        <h2 className="font-sans text-[15px] font-semibold text-ink mb-4">Referrals, payouts and content</h2>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <Field label="Referrer bonus (credits)" hint="Given when the invited reader first buys.">
             {(id) => <Input id={id} type="number" min={0} value={s.referrerBonusCredits} onChange={(e) => set('referrerBonusCredits', num(e.target.value))} />}
@@ -71,6 +79,12 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
           </Field>
           <Field label="Refund request window (days)">
             {(id) => <Input id={id} type="number" min={1} max={90} value={s.refundRequestWindowDays} onChange={(e) => set('refundRequestWindowDays', num(e.target.value))} />}
+          </Field>
+          <Field label="Low balance alert (credits)" hint="Readers are told when their balance falls to this. 0 turns it off.">
+            {(id) => <Input id={id} type="number" min={0} max={1000} value={s.lowBalanceThresholdCredits} onChange={(e) => set('lowBalanceThresholdCredits', num(e.target.value))} />}
+          </Field>
+          <Field label="Bonus credits expire after (days)" hint="Applies to new grants only. 0 means they never expire. Purchased credits never expire.">
+            {(id) => <Input id={id} type="number" min={0} max={3650} value={s.promoCreditExpiryDays} onChange={(e) => set('promoCreditExpiryDays', num(e.target.value))} />}
           </Field>
         </div>
         <div className="mt-5 space-y-3">
@@ -88,6 +102,36 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
           />
         </div>
       </Card>
+      <Card className="p-5">
+        <h2 className="font-sans text-[15px] font-semibold text-ink mb-1">Advertising</h2>
+        <p className="text-[13px] text-ink-3 mb-4">Prices apply to campaigns created after you save. Existing campaigns keep the price they were created with.</p>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <Field label="Story promotion (₦ per 1,000 impressions)">
+            {(id) => <Input id={id} type="number" min={10} value={s.promotionCpmNaira} onChange={(e) => set('promotionCpmNaira', num(e.target.value))} />}
+          </Field>
+          <Field label="Business ads (₦ per 1,000 impressions)">
+            {(id) => <Input id={id} type="number" min={10} value={s.adCpmNaira} onChange={(e) => set('adCpmNaira', num(e.target.value))} />}
+          </Field>
+          <Field label="Smallest campaign budget (₦)">
+            {(id) => <Input id={id} type="number" min={100} value={s.campaignMinBudgetNaira} onChange={(e) => set('campaignMinBudgetNaira', num(e.target.value))} />}
+          </Field>
+          <Field label="Times one reader sees an ad per day" hint="Impressions over this are not charged.">
+            {(id) => <Input id={id} type="number" min={1} max={50} value={s.adFrequencyCap} onChange={(e) => set('adFrequencyCap', num(e.target.value))} />}
+          </Field>
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <h2 className="font-sans text-[15px] font-semibold text-ink mb-4">Upload limits</h2>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <Field label="Largest video (MB)">
+            {(id) => <Input id={id} type="number" min={5} max={5000} value={s.maxVideoMb} onChange={(e) => set('maxVideoMb', num(e.target.value))} />}
+          </Field>
+          <Field label="Largest PDF report (MB)">
+            {(id) => <Input id={id} type="number" min={1} max={500} value={s.maxDocumentMb} onChange={(e) => set('maxDocumentMb', num(e.target.value))} />}
+          </Field>
+        </div>
+      </Card>
       <Button onClick={save} loading={busyId === 'settings'}>Save settings</Button>
 
       <Packages data={data} onChange={onChange} />
@@ -98,10 +142,10 @@ export function SettingsTab({ data, onChange }: { data: AdminOverviewData; onCha
 function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
   return (
     <label className="flex items-start gap-3 cursor-pointer">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 w-4 h-4 accent-[#0B1933] dark:accent-[#D4AF37]" />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 w-4 h-4 accent-ink" />
       <span>
         <span className="text-sm font-semibold">{label}</span>
-        {hint && <span className="block text-xs text-[#6B7280] dark:text-[#94A3B8]">{hint}</span>}
+        {hint && <span className="block text-xs text-ink-3">{hint}</span>}
       </span>
     </label>
   );
@@ -114,7 +158,7 @@ function Packages({ data, onChange }: { data: AdminOverviewData; onChange: () =>
 
   return (
     <Card className="p-5">
-      <h2 className="text-lg font-bold mb-4">Credit packages</h2>
+      <h2 className="font-sans text-[15px] font-semibold text-ink mb-4">Credit packages</h2>
       {feedback}
       <Table>
         <thead>
@@ -126,11 +170,11 @@ function Packages({ data, onChange }: { data: AdminOverviewData; onChange: () =>
             const change = (k: keyof typeof e, v: string) => setEdits({ ...edits, [p.id]: { ...e, [k]: Number(v) } });
             return (
               <tr key={p.id}>
-                <td className="font-semibold">{p.name}</td>
-                <td><Input type="number" className="!py-1 w-28" value={e.priceNaira} onChange={(ev) => change('priceNaira', ev.target.value)} aria-label={`${p.name} price`} /></td>
-                <td><Input type="number" className="!py-1 w-24" value={e.credits} onChange={(ev) => change('credits', ev.target.value)} aria-label={`${p.name} credits`} /></td>
-                <td><Input type="number" className="!py-1 w-20" value={e.bonusCredits} onChange={(ev) => change('bonusCredits', ev.target.value)} aria-label={`${p.name} bonus`} /></td>
-                <td className="text-xs">{p.isActive ? 'On sale' : 'Hidden'}</td>
+                <td className="font-semibold text-ink align-middle!">{p.name}</td>
+                <td><Input type="number" className="h-9! w-28! font-mono" value={e.priceNaira} onChange={(ev) => change('priceNaira', ev.target.value)} aria-label={`${p.name} price`} /></td>
+                <td><Input type="number" className="h-9! w-24! font-mono" value={e.credits} onChange={(ev) => change('credits', ev.target.value)} aria-label={`${p.name} credits`} /></td>
+                <td><Input type="number" className="h-9! w-20! font-mono" value={e.bonusCredits} onChange={(ev) => change('bonusCredits', ev.target.value)} aria-label={`${p.name} bonus`} /></td>
+                <td><Badge tone={p.isActive ? 'green' : 'neutral'} dot>{p.isActive ? 'On sale' : 'Hidden'}</Badge></td>
                 <td>
                   <div className="flex justify-end gap-1.5">
                     {edits[p.id] && (

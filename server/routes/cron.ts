@@ -5,6 +5,8 @@ import { HttpError } from '../http.ts';
 import { pruneRateLimits } from '../services/guards.ts';
 import { expireStalePayments } from '../services/payments.ts';
 import { runThursdayPayouts } from '../services/payouts.ts';
+import { syncCampaigns } from '../services/campaigns.ts';
+import { expirePromoCredits, remindExpiringPromoCredits } from '../services/wallet.ts';
 
 /**
  * Scheduled jobs, called by Vercel Schedules with `Authorization: Bearer $CRON_SECRET`.
@@ -40,7 +42,21 @@ export function createCronRouter(ctx: AppContext): Router {
       "DELETE FROM email_tokens WHERE expires_at < now() - interval '7 days' OR used_at < now() - interval '7 days'"
     );
     const prunedWebhooks = await ctx.db.run("DELETE FROM webhook_events WHERE received_at < now() - interval '30 days'");
-    const result = { expiredPayments, prunedRateLimits, prunedTokens, prunedWebhooks };
+    const expiredCampaignPayments = await ctx.db.run(
+      "UPDATE campaign_payments SET status = 'abandoned', failure_reason = 'Expired without confirmation' WHERE status = 'pending' AND created_at < now() - interval '24 hours'"
+    );
+    const promoExpiry = await expirePromoCredits(ctx.db);
+    const promoReminders = await remindExpiringPromoCredits(ctx.db);
+    const campaigns = await syncCampaigns(ctx.db, true);
+    // Retention (see the Privacy Notice): measurement keeps its counts but loses the link to the visitor after 25 months;
+    // resolved support conversations go after two years.
+    const anonymisedEvents =
+      (await ctx.db.run(
+        "UPDATE content_events SET user_id = NULL, visitor_key = 'anon:' || id WHERE day < CURRENT_DATE - interval '25 months' AND visitor_key NOT LIKE 'anon:%'"
+      )) +
+      (await ctx.db.run("UPDATE ad_events SET viewer_key = 'anon:' || id WHERE day < CURRENT_DATE - interval '25 months' AND viewer_key NOT LIKE 'anon:%'"));
+    const prunedTickets = await ctx.db.run("DELETE FROM support_tickets WHERE status = 'resolved' AND updated_at < now() - interval '2 years'");
+    const result = { expiredPayments, prunedRateLimits, prunedTokens, prunedWebhooks, expiredCampaignPayments, promoExpiry, promoReminders, campaigns, anonymisedEvents, prunedTickets };
     console.info('[cron] maintenance', result);
     res.json({ ok: true, ...result });
   });

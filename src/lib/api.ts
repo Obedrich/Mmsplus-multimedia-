@@ -1,4 +1,30 @@
 import type {
+  AdAccount,
+  AdBilling,
+  AdSlot,
+  AppealRecord,
+  Campaign,
+  CampaignInput,
+  CampaignKind,
+  CampaignReport,
+  ContentReportRow,
+  ContentType,
+  FollowedCreator,
+  MediaAssetDto,
+  NotificationItem,
+  NotificationPrefs,
+  Placement,
+  PrivacyRequestRow,
+  PrivacyStatus,
+  ReadingHistoryItem,
+  ReportReason,
+  StaffRole,
+  SupportTicket,
+  SupportTicketDetail,
+  TicketCategory,
+  VideoInput,
+  GalleryItem,
+  AccessType,
   AdminArticleRow,
   AdminCommentRow,
   AdminOverviewData,
@@ -61,13 +87,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
-const get = <T>(path: string) => request<T>('GET', path);
-const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body);
-const put = <T>(path: string, body: unknown = {}) => request<T>('PUT', path, body);
-const patch = <T>(path: string, body: unknown = {}) => request<T>('PATCH', path, body);
-const del = <T>(path: string) => request<T>('DELETE', path);
+export const get = <T>(path: string) => request<T>('GET', path);
+export const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body);
+export const put = <T>(path: string, body: unknown = {}) => request<T>('PUT', path, body);
+export const patch = <T>(path: string, body: unknown = {}) => request<T>('PATCH', path, body);
+export const del = <T>(path: string) => request<T>('DELETE', path);
 
-const qs = (params: Record<string, string | number | undefined | null>) => {
+export const qs = (params: Record<string, string | number | undefined | null>) => {
   const s = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') s.set(k, String(v));
   const out = s.toString();
@@ -88,7 +114,15 @@ export interface PublicSettings {
   referredWelcomeCredits: number;
   earningsHoldDays: number;
   refundRequestWindowDays: number;
-  demoLoginEnabled: boolean;
+  lowBalanceThresholdCredits: number;
+  promoCreditExpiryDays: number;
+  promotionCpmNaira: number;
+  adCpmNaira: number;
+  campaignMinBudgetNaira: number;
+  adFrequencyCap: number;
+  maxVideoMb: number;
+  maxDocumentMb: number;
+  privateMediaEnabled: boolean;
   paymentsEnabled: boolean;
   uploadsEnabled: boolean;
 }
@@ -127,7 +161,44 @@ export interface ArticleInput {
   fullContent: string;
   coverImageUrl: string | null;
   action: 'draft' | 'submit';
+  contentType: ContentType;
+  accessType: AccessType;
+  tags: string[];
+  sourceReferences: string;
+  gallery: GalleryItem[];
+  video: VideoInput | null;
+  attachmentAssetId: string | null;
+  rightsDeclared: boolean;
 }
+
+export interface CampaignPaymentResult {
+  status: 'verified' | 'pending' | 'failed' | 'abandoned';
+  message: string;
+  campaignId: string | null;
+  accountId: string;
+  amountNaira: number;
+}
+
+export interface SupportContext {
+  payments: Array<{ ref: string; amountNaira: number; status: string; createdAt: string }>;
+  unlocks: Array<{ readingTxId: string; title: string; credits: number; status: string; unlockedAt: string }>;
+}
+
+export interface AdminMediaRow extends MediaAssetDto {
+  ownerName: string;
+}
+
+export type CatalogParams = {
+  q?: string;
+  category?: string;
+  author?: string;
+  type?: ContentType;
+  tag?: string;
+  free?: 1;
+  following?: 1;
+  limit?: number;
+  offset?: number;
+};
 
 export interface WithdrawalInput {
   amountNaira: number;
@@ -141,9 +212,8 @@ export const api = {
   // Session
   me: () => get<SessionPayload>('/auth/me'),
   login: (email: string, password: string) => post<SessionPayload>('/auth/login', { email, password }),
-  register: (input: { name: string; email: string; password: string; role: string; referralCode?: string }) =>
+  register: (input: { name: string; email: string; password: string; role: string; referralCode?: string; acceptTerms: boolean; productNews?: boolean }) =>
     post<SessionPayload>('/auth/register', input),
-  demoLogin: (demoUserId: string) => post<SessionPayload>('/auth/demo-login', { demoUserId }),
   logout: () => post<{ ok: true }>('/auth/logout'),
   logoutAll: () => post<{ ok: true }>('/auth/logout-all'),
   verifyEmail: (token: string) => post<{ ok: true }>('/auth/verify-email', { token }),
@@ -161,7 +231,7 @@ export const api = {
   resolveReferral: (code: string) => get<ResolvedReferralInfo>(`/referrals/resolve/${encodeURIComponent(code)}`),
 
   // Reading
-  articles: (params: { q?: string; category?: string; author?: string; limit?: number; offset?: number } = {}) =>
+  articles: (params: CatalogParams = {}) =>
     get<{ articles: ArticleSummary[]; total: number; limit: number; offset: number }>(`/articles${qs(params)}`),
   article: (idOrSlug: string) => get<{ article: ArticleDetail }>(`/articles/${encodeURIComponent(idOrSlug)}`),
   unlock: (idOrSlug: string) =>
@@ -200,8 +270,104 @@ export const api = {
   requestWithdrawal: (input: WithdrawalInput) =>
     post<{ withdrawalRef: string; status: string; message: string; accountName: string }>('/creator/withdrawals', input),
 
+  // Engagement
+  track: (input: { kind: 'open' | 'qualified_read' | 'video_start' | 'video_qualified' | 'share' | 'profile_visit'; articleId?: string; creatorId?: string; watchSeconds?: number }) =>
+    post<{ counted: boolean }>('/events', input).catch(() => ({ counted: false })),
+  history: () => get<{ items: ReadingHistoryItem[] }>('/me/history'),
+  clearHistory: () => del<{ ok: true }>('/me/history'),
+  follow: (creatorId: string) => put<{ following: true }>(`/follows/${creatorId}`),
+  unfollow: (creatorId: string) => del<{ following: false }>(`/follows/${creatorId}`),
+  following: () => get<{ creators: FollowedCreator[] }>('/me/following'),
+  rate: (articleId: string, rating: number) =>
+    put<{ rating: { average: number | null; count: number; mine: number | null } }>(`/articles/${articleId}/rating`, { rating }),
+  report: (input: { targetType: 'article' | 'comment' | 'campaign'; targetId: string; reason: ReportReason; details: string; evidenceUrl?: string; claimantName?: string; claimantEmail?: string }) =>
+    post<{ ok: true; message: string }>('/reports', input),
+  notifications: () => get<{ items: NotificationItem[]; unread: number }>('/notifications'),
+  unreadCount: () => get<{ unread: number }>('/notifications/unread-count'),
+  markRead: (ids?: string[]) => post<{ ok: true }>('/notifications/read', ids ? { ids } : {}),
+  updatePrefs: (prefs: Partial<NotificationPrefs>) => patch<{ prefs: NotificationPrefs }>('/me/notification-prefs', prefs),
+
+  // Support, appeals and privacy
+  tickets: () => get<{ tickets: SupportTicket[] }>('/support/tickets'),
+  ticket: (id: string) => get<{ ticket: SupportTicketDetail }>(`/support/tickets/${id}`),
+  openTicket: (input: { category: TicketCategory; subject: string; reference?: string; message: string }) =>
+    post<{ ticketId: string; ref: string }>('/support/tickets', input),
+  replyTicket: (id: string, body: string) => post<{ ticket: SupportTicketDetail }>(`/support/tickets/${id}/messages`, { body }),
+  appeals: () => get<{ appeals: AppealRecord[] }>('/appeals'),
+  appeal: (input: { targetType: 'article' | 'campaign' | 'ad_account'; targetId: string; message: string }) => post<{ ok: true; message: string }>('/appeals', input),
+  privacy: () => get<PrivacyStatus>('/me/privacy'),
+  exportUrl: '/api/me/export',
+  requestDeletion: (reason: string) => post<{ ok: true; message: string }>('/me/deletion-request', { reason }),
+  cancelDeletion: () => del<{ ok: true }>('/me/deletion-request'),
+
+  // Media library
+  registerMedia: (input: { url: string; pathname: string; contentType: string; sizeBytes: number; name: string; access: 'public' | 'private'; durationSeconds?: number | null }) =>
+    post<{ asset: MediaAssetDto }>('/media', input),
+  myMedia: () => get<{ assets: MediaAssetDto[] }>('/creator/media'),
+  deleteMedia: (id: string) => del<{ ok: true }>(`/creator/media/${id}`),
+
+  // Promotion and advertising
+  ads: {
+    accounts: () => get<{ accounts: AdAccount[] }>('/ads/accounts'),
+    createAccount: (input: { businessName: string; category: string; website: string; phone: string; registrationNumber: string; address: string; acceptTerms: boolean }) =>
+      post<{ account: AdAccount }>('/ads/accounts', input),
+    updateAccount: (id: string, input: { businessName: string; category: string; website: string; phone: string; registrationNumber: string; address: string; acceptTerms: boolean }) =>
+      patch<{ account: AdAccount }>(`/ads/accounts/${id}`, input),
+    team: (id: string) => get<{ account: AdAccount }>(`/ads/accounts/${id}/team`),
+    addMember: (id: string, email: string, role: 'manager' | 'viewer') => post<{ ok: true }>(`/ads/accounts/${id}/members`, { email, role }),
+    removeMember: (id: string, userId: string) => del<{ ok: true }>(`/ads/accounts/${id}/members/${userId}`),
+    billing: (id: string) => get<AdBilling>(`/ads/accounts/${id}/billing`),
+    topUp: (id: string, amountNaira: number) => post<{ reference: string; authorizationUrl: string }>(`/ads/accounts/${id}/topup`, { amountNaira }),
+    verifyPayment: (reference: string) => post<CampaignPaymentResult>('/ads/payments/verify', { reference }),
+    campaigns: (params: { kind?: CampaignKind; account?: string } = {}) => get<{ campaigns: Campaign[] }>(`/ads/campaigns${qs(params)}`),
+    campaign: (id: string) => get<{ campaign: Campaign; report: CampaignReport }>(`/ads/campaigns/${id}`),
+    create: (input: Partial<CampaignInput> & Pick<CampaignInput, 'kind' | 'name' | 'objective' | 'format' | 'placements' | 'budgetNaira'>) =>
+      post<{ campaign: Campaign }>('/ads/campaigns', input),
+    update: (id: string, input: Partial<CampaignInput> & Pick<CampaignInput, 'kind' | 'name' | 'objective' | 'format' | 'placements' | 'budgetNaira'>) =>
+      put<{ campaign: Campaign }>(`/ads/campaigns/${id}`, input),
+    submit: (id: string) => post<{ campaign: Campaign }>(`/ads/campaigns/${id}/submit`),
+    checkout: (id: string) => post<{ reference: string; authorizationUrl: string }>(`/ads/campaigns/${id}/checkout`),
+    pause: (id: string) => post<{ status: string }>(`/ads/campaigns/${id}/pause`),
+    resume: (id: string) => post<{ status: string }>(`/ads/campaigns/${id}/resume`),
+    end: (id: string) => post<{ status: string }>(`/ads/campaigns/${id}/end`),
+    duplicate: (id: string) => post<{ campaignId: string }>(`/ads/campaigns/${id}/duplicate`),
+    serve: (params: { placement: Placement; kind?: CampaignKind; category?: string; articleId?: string }) =>
+      get<{ slot: AdSlot | null }>(`/ads/serve${qs(params)}`).catch(() => ({ slot: null })),
+    impression: (token: string) => post<{ valid: boolean }>('/ads/impression', { token }).catch(() => ({ valid: false })),
+  },
+
   // Admin
   admin: {
+    contentReports: (status = 'open') => get<{ reports: ContentReportRow[] }>(`/admin/content-reports${qs({ status })}`),
+    resolveReport: (id: string, action: 'dismiss' | 'takedown' | 'hide_comment' | 'stop_campaign', note: string) =>
+      post<{ ok: true; status: string }>(`/admin/content-reports/${id}/resolve`, { action, note }),
+    takeDown: (id: string, reason: string) => post<{ ok: true }>(`/admin/articles/${id}/takedown`, { reason }),
+    reinstate: (id: string) => post<{ ok: true }>(`/admin/articles/${id}/reinstate`),
+    appeals: (status = 'open') => get<{ appeals: AppealRecord[] }>(`/admin/appeals${qs({ status })}`),
+    resolveAppeal: (id: string, decision: 'upheld' | 'overturned', note: string) => post<{ ok: true }>(`/admin/appeals/${id}/resolve`, { decision, note }),
+    support: (status = 'open') => get<{ tickets: SupportTicket[] }>(`/admin/support${qs({ status })}`),
+    supportTicket: (id: string) => get<{ ticket: SupportTicketDetail; context: SupportContext }>(`/admin/support/${id}`),
+    replySupport: (id: string, body: string, status: 'open' | 'awaiting_reader' | 'resolved') => post<{ ok: true }>(`/admin/support/${id}/reply`, { body, status }),
+    privacyRequests: (status = 'open') => get<{ requests: PrivacyRequestRow[] }>(`/admin/privacy-requests${qs({ status })}`),
+    completePrivacy: (id: string, note: string) => post<{ ok: true }>(`/admin/privacy-requests/${id}/complete`, { note }),
+    rejectPrivacy: (id: string, note: string) => post<{ ok: true }>(`/admin/privacy-requests/${id}/reject`, { note }),
+    setStaffRoles: (userId: string, roles: StaffRole[]) => put<{ ok: true; roles: StaffRole[] }>(`/admin/users/${userId}/staff-roles`, { roles }),
+    setPricing: (articleId: string, priceCredits: number | null, accessType?: AccessType) =>
+      patch<{ ok: true }>(`/admin/pricing/articles/${articleId}`, { priceCredits, accessType }),
+    campaigns: (kind?: CampaignKind, status?: string) => get<{ campaigns: Campaign[] }>(`/admin/campaigns${qs({ kind, status })}`),
+    approveCampaign: (id: string) => post<{ ok: true; status: string }>(`/admin/campaigns/${id}/approve`),
+    rejectCampaign: (id: string, note: string) => post<{ ok: true }>(`/admin/campaigns/${id}/reject`, { note }),
+    advertisers: (status = 'pending') => get<{ accounts: AdAccount[] }>(`/admin/advertisers${qs({ status })}`),
+    decideAdvertiser: (id: string, decision: 'verify' | 'reject' | 'suspend', note: string) =>
+      post<{ ok: true; status: string }>(`/admin/advertisers/${id}/${decision}`, { note }),
+    adjustAdAccount: (id: string, amountNaira: number, reason: string) => post<{ ok: true; balanceNaira: number }>(`/admin/ad-accounts/${id}/adjust`, { amountNaira, reason }),
+    refundAdAccount: (id: string, amountNaira: number, reference: string, reason: string) =>
+      post<{ ok: true; balanceNaira: number }>(`/admin/ad-accounts/${id}/refund`, { amountNaira, reference, reason }),
+    campaignLedger: () =>
+      get<{ totals: Array<{ kind: string; revenueNaira: number; depositsNaira: number; unusedBalanceNaira: number; refundsNaira: number }> }>('/admin/campaign-ledger'),
+    media: () => get<{ assets: AdminMediaRow[]; privateStore: boolean }>('/admin/media'),
+    removeMedia: (id: string, reason: string) => post<{ ok: true }>(`/admin/media/${id}/remove`, { reason }),
+
     overview: () => get<AdminOverviewData>('/admin/overview'),
     updateSettings: (input: Partial<AdminSettings>) => put<{ settings: AdminSettings }>('/admin/settings', input),
     createPackage: (input: { name: string; priceNaira: number; credits: number; bonusCredits: number; description: string }) =>

@@ -1,5 +1,17 @@
 export type UserRole = 'reader' | 'publisher' | 'creator' | 'admin';
-export type UserStatus = 'active' | 'suspended';
+export type UserStatus = 'active' | 'suspended' | 'deleted';
+export type StaffRole = 'editor' | 'finance' | 'advertiser';
+/** What a signed-in user may do in staff areas. `admin` (super admin) implies all others. */
+export type Permission = 'admin' | 'moderation' | 'finance' | 'support';
+
+export interface NotificationPrefs {
+  lowBalance: boolean;
+  unlockReceipts: boolean;
+  followedCreators: boolean;
+  campaignUpdates: boolean;
+  /** Marketing consent: news about MMS PLUS by email. Off unless the reader opts in. */
+  productNews: boolean;
+}
 
 export type ArticleCategory =
   | 'Single story'
@@ -16,7 +28,41 @@ export const ARTICLE_CATEGORIES: ArticleCategory[] = [
   'Conference papers',
 ];
 
-export type ArticleStatus = 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived';
+export type ArticleStatus = 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived' | 'taken_down';
+export type ContentType = 'article' | 'photo' | 'video' | 'report';
+export type AccessType = 'free' | 'premium';
+
+export const CONTENT_TYPES: Array<{ id: ContentType; label: string; plural: string }> = [
+  { id: 'article', label: 'Article', plural: 'Articles' },
+  { id: 'photo', label: 'Photo story', plural: 'Photo stories' },
+  { id: 'video', label: 'Video', plural: 'Video' },
+  { id: 'report', label: 'Research report', plural: 'Reports' },
+];
+
+export interface GalleryItem {
+  url: string;
+  caption: string;
+  alt: string;
+}
+
+export interface ArticleVideo {
+  source: 'upload' | 'youtube' | 'vimeo';
+  /** Signed, short-lived link to an uploaded file. Only present once the reader has access. */
+  playUrl: string | null;
+  /** Privacy-enhanced player URL for hosted video. Only present once the reader has access. */
+  embedUrl: string | null;
+  thumbnailUrl: string | null;
+  durationSeconds: number | null;
+  captionsUrl: string | null;
+}
+
+export interface ArticleAttachment {
+  name: string;
+  sizeBytes: number;
+  contentType: string;
+  /** Signed, short-lived download link. Only present once the reader has access. */
+  downloadUrl: string | null;
+}
 
 export interface UserProfile {
   id: string;
@@ -30,6 +76,9 @@ export interface UserProfile {
   referredByUserId?: string | null;
   emailVerified: boolean;
   createdAt: string;
+  staffRoles: StaffRole[];
+  permissions: Permission[];
+  notificationPrefs: NotificationPrefs;
 }
 
 export interface WalletSummary {
@@ -41,6 +90,9 @@ export interface WalletSummary {
   monetaryEquivalentNaira: number;
   isExhausted: boolean;
   isLowBalance: boolean;
+  lowBalanceThreshold: number;
+  /** The next batch of bonus credits due to expire, if any. */
+  promoExpiring: { credits: number; expiresAt: string } | null;
   updatedAt: string;
 }
 
@@ -76,17 +128,30 @@ export interface ArticleSummary {
   isBookmarked: boolean;
   commentCount: number;
   readingTxId?: string;
+  contentType: ContentType;
+  accessType: AccessType;
+  tags: string[];
 }
 
 export interface ArticleDetail extends ArticleSummary {
   fullContent: string | null;
   status: ArticleStatus;
   /** Why the reader can see the full text: they paid, or they wrote it / moderate it. */
-  access: 'unlocked' | 'owner' | 'admin' | 'locked';
+  access: 'free' | 'unlocked' | 'owner' | 'admin' | 'locked';
   lockedReason?: 'auth_required' | 'insufficient_credits';
   shortfallCredits?: number;
   refundRequest?: { status: RefundRequestStatus; createdAt: string } | null;
   canRequestRefund: boolean;
+  gallery: GalleryItem[];
+  /** All images in the story; locked readers see only the first. */
+  galleryTotal: number;
+  video: ArticleVideo | null;
+  attachment: ArticleAttachment | null;
+  sourceReferences: string;
+  rating: { average: number | null; count: number; mine: number | null };
+  canRate: boolean;
+  author: { followers: number; following: boolean; avatarUrl: string | null };
+  takedownReason?: string | null;
 }
 
 export interface ArticleComment {
@@ -109,6 +174,8 @@ export interface AuthorProfile {
   avatarUrl: string | null;
   joinedAt: string;
   articleCount: number;
+  followers: number;
+  following: boolean;
 }
 
 export interface CreditTransaction {
@@ -238,6 +305,17 @@ export interface CreatorArticleRow {
   status: ArticleStatus;
   reviewNote: string | null;
   creditCost: number;
+  contentType: ContentType;
+  accessType: AccessType;
+  takedownReason: string | null;
+  views: number;
+  qualifiedReads: number;
+  videoViews: number;
+  watchSeconds: number;
+  shares: number;
+  comments: number;
+  ratingAverage: number | null;
+  ratingCount: number;
   readsCount: number;
   creditsConsumed: number;
   grossNaira: number;
@@ -261,7 +339,16 @@ export interface CreatorDashboardData {
     isWithdrawalDay: boolean;
     nextThursdayLabel: string;
     earningsHoldDays: number;
+    followers: number;
+    profileVisits: number;
+    totalViews: number;
+    totalQualifiedReads: number;
+    totalVideoViews: number;
+    totalWatchSeconds: number;
+    totalShares: number;
   };
+  /** Last 30 days, oldest first. */
+  dailyAudience: Array<{ date: string; views: number; qualifiedReads: number; unlocks: number }>;
   articles: CreatorArticleRow[];
   earningsHistory: Array<{
     id: string;
@@ -290,6 +377,42 @@ export interface EditableArticle {
   status: ArticleStatus;
   reviewNote: string | null;
   hasUnlocks: boolean;
+  contentType: ContentType;
+  accessType: AccessType;
+  tags: string[];
+  sourceReferences: string;
+  gallery: GalleryItem[];
+  video: VideoInput | null;
+  attachment: MediaAssetDto | null;
+  videoAsset: MediaAssetDto | null;
+  captionsAsset: MediaAssetDto | null;
+  rightsDeclared: boolean;
+  /** Set by an admin; null means the category price applies. */
+  priceCredits: number | null;
+  takedownReason: string | null;
+}
+
+export interface VideoInput {
+  source: 'upload' | 'youtube' | 'vimeo';
+  url?: string;
+  assetId?: string;
+  thumbnailUrl?: string | null;
+  durationSeconds?: number | null;
+  captionsAssetId?: string | null;
+}
+
+export interface MediaAssetDto {
+  id: string;
+  kind: 'image' | 'video' | 'document' | 'captions';
+  access: 'public' | 'private';
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  durationSeconds: number | null;
+  processingStatus: 'processing' | 'ready' | 'failed';
+  moderationStatus: 'pending' | 'approved' | 'removed';
+  createdAt: string;
+  usedIn: Array<{ id: string; title: string; status: ArticleStatus }>;
 }
 
 export type RefundRequestStatus = 'open' | 'approved' | 'rejected';
@@ -321,6 +444,14 @@ export interface AdminSettings {
   earningsHoldDays: number;
   autoPayoutsEnabled: boolean;
   refundRequestWindowDays: number;
+  lowBalanceThresholdCredits: number;
+  promoCreditExpiryDays: number;
+  promotionCpmNaira: number;
+  adCpmNaira: number;
+  campaignMinBudgetNaira: number;
+  adFrequencyCap: number;
+  maxVideoMb: number;
+  maxDocumentMb: number;
 }
 
 export interface AdminOverviewData {
@@ -346,6 +477,12 @@ export interface AdminOverviewData {
     pendingReviewCount: number;
     openRefundRequests: number;
     payoutQueueCount: number;
+    openContentReports: number;
+    openAppeals: number;
+    openSupportTickets: number;
+    campaignsInReview: number;
+    advertisersPending: number;
+    openPrivacyRequests: number;
   };
   packages: CreditPackage[];
   wallets: Array<{
@@ -360,6 +497,7 @@ export interface AdminOverviewData {
     totalCredits: number;
     unusedValueNaira: number;
     updatedAt: string;
+    staffRoles: StaffRole[];
   }>;
   payments: PaymentTransaction[];
   unlocks: Array<
@@ -399,6 +537,13 @@ export interface AdminArticleRow {
   publishedAt: string | null;
   updatedAt: string;
   readsCount: number;
+  contentType: ContentType;
+  accessType: AccessType;
+  /** Admin price override in credits; null means the section price applies. */
+  priceCredits: number | null;
+  takedownReason: string | null;
+  rightsDeclared: boolean;
+  openReports: number;
 }
 
 export interface AuditLogEntry {
@@ -450,4 +595,334 @@ export interface AdminReport {
 export interface Bank {
   name: string;
   code: string;
+}
+
+// ---------------------------------------------------------------------------
+// Engagement, notifications, support, appeals and privacy
+// ---------------------------------------------------------------------------
+
+export interface ReadingHistoryItem {
+  article: ArticleSummary;
+  lastReadAt: string;
+}
+
+export interface FollowedCreator {
+  id: string;
+  name: string;
+  bio: string;
+  avatarUrl: string | null;
+  followedAt: string;
+  stories: number;
+  latestAt: string | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  link: string | null;
+  read: boolean;
+  createdAt: string;
+}
+
+export type TicketCategory = 'failed_payment' | 'missing_credits' | 'duplicate_deduction' | 'access_problem' | 'ad_dispute' | 'payout_delay' | 'account' | 'other';
+
+export const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
+  failed_payment: 'Payment failed or was charged twice',
+  missing_credits: 'Credits did not arrive',
+  duplicate_deduction: 'Charged twice for one story',
+  access_problem: 'Cannot open a story I paid for',
+  ad_dispute: 'Campaign delivery or billing',
+  payout_delay: 'Payout is late',
+  account: 'Account or sign-in',
+  other: 'Something else',
+};
+
+export interface SupportTicket {
+  id: string;
+  ref: string;
+  category: TicketCategory;
+  subject: string;
+  reference: string | null;
+  status: 'open' | 'awaiting_reader' | 'resolved';
+  createdAt: string;
+  updatedAt: string;
+  userName?: string;
+  userEmail?: string;
+  messageCount?: number;
+}
+
+export interface SupportTicketDetail extends SupportTicket {
+  messages: Array<{ id: string; fromStaff: boolean; authorName: string; body: string; createdAt: string }>;
+}
+
+export interface AppealRecord {
+  id: string;
+  targetType: 'article' | 'campaign' | 'ad_account';
+  targetId: string;
+  message: string;
+  status: 'open' | 'upheld' | 'overturned';
+  adminNote: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+  targetTitle?: string;
+  userName?: string;
+  userEmail?: string;
+  decisionNote?: string | null;
+}
+
+export interface PrivacyStatus {
+  deletionRequest: { id: string; status: 'open' | 'completed' | 'rejected' | 'cancelled'; createdAt: string; note: string | null } | null;
+}
+
+export type ReportReason = 'copyright' | 'misleading' | 'hate' | 'harassment' | 'illegal' | 'sexual' | 'spam' | 'privacy' | 'other';
+
+export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
+  copyright: 'Copyright: it uses my work without permission',
+  misleading: 'False or misleading',
+  hate: 'Hate speech',
+  harassment: 'Harassment or bullying',
+  illegal: 'Illegal content or activity',
+  sexual: 'Sexual or exploitative content',
+  spam: 'Spam or scam',
+  privacy: 'Shares private information',
+  other: 'Something else',
+};
+
+export interface ContentReportRow {
+  id: string;
+  targetType: 'article' | 'comment' | 'campaign';
+  targetId: string;
+  targetTitle: string;
+  targetLink: string | null;
+  targetStatus: string | null;
+  reason: ReportReason;
+  details: string;
+  evidenceUrl: string | null;
+  claimantName: string | null;
+  claimantEmail: string | null;
+  reporterName: string | null;
+  status: 'open' | 'actioned' | 'dismissed';
+  resolutionNote: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+  /** Other open reports on the same item. */
+  relatedOpen: number;
+}
+
+export interface PrivacyRequestRow {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  reason: string;
+  status: 'open' | 'completed' | 'rejected' | 'cancelled';
+  adminNote: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+  holdings: { purchasedCredits: number; withdrawableNaira: number; publishedStories: number; adBalanceNaira: number };
+}
+
+// ---------------------------------------------------------------------------
+// Campaigns: creator promotion and business advertising share one engine
+// ---------------------------------------------------------------------------
+
+export type CampaignKind = 'promotion' | 'ad';
+export type CampaignStatus = 'draft' | 'awaiting_payment' | 'under_review' | 'scheduled' | 'active' | 'paused' | 'completed' | 'rejected' | 'refunded';
+export type CampaignObjective = 'reads' | 'video_views' | 'engagement' | 'profile_visits' | 'external_traffic' | 'awareness' | 'website_visits' | 'leads' | 'messages';
+export type CampaignFormat = 'sponsored_story' | 'image' | 'video' | 'carousel' | 'text' | 'profile';
+export type Placement = 'home_feed' | 'category_feed' | 'article_page' | 'video_discovery';
+
+export const PLACEMENTS: Array<{ id: Placement; label: string; hint: string }> = [
+  { id: 'home_feed', label: 'Home feed', hint: 'Between stories on the front page' },
+  { id: 'category_feed', label: 'Section feeds', hint: 'When readers browse a section' },
+  { id: 'article_page', label: 'Story pages', hint: 'Below the story, beside comments' },
+  { id: 'video_discovery', label: 'Video', hint: 'When readers browse video' },
+];
+
+export const PROMOTION_OBJECTIVES: Array<{ id: CampaignObjective; label: string; metric: string }> = [
+  { id: 'reads', label: 'More reads', metric: 'Story opens and paid unlocks' },
+  { id: 'video_views', label: 'More video views', metric: 'Qualified video views and watch time' },
+  { id: 'engagement', label: 'More engagement', metric: 'Comments, ratings, saves and shares' },
+  { id: 'profile_visits', label: 'More profile visits', metric: 'Profile visits and follows' },
+];
+
+export const AD_OBJECTIVES: Array<{ id: CampaignObjective; label: string; metric: string }> = [
+  { id: 'awareness', label: 'Awareness', metric: 'Valid impressions' },
+  { id: 'website_visits', label: 'Website visits', metric: 'Valid clicks to your site' },
+  { id: 'leads', label: 'Leads', metric: 'Clicks to your enquiry page' },
+  { id: 'messages', label: 'Messages', metric: 'Clicks to WhatsApp or your contact page' },
+];
+
+export const AD_FORMATS: Array<{ id: CampaignFormat; label: string; hint: string }> = [
+  { id: 'image', label: 'Image', hint: 'One image, headline and link' },
+  { id: 'carousel', label: 'Carousel', hint: '2 to 6 cards, each with its own link' },
+  { id: 'video', label: 'Video', hint: 'A short video with a link' },
+  { id: 'text', label: 'Text and link', hint: 'Headline, two lines and a link' },
+  { id: 'profile', label: 'Business profile', hint: 'Promote your business page' },
+];
+
+export interface CarouselCard {
+  imageUrl: string;
+  headline: string;
+  destinationUrl: string;
+}
+
+export interface CampaignMetrics {
+  impressions: number;
+  clicks: number;
+  /** Click rate as a percentage, e.g. 2.26. */
+  ctr: number;
+  costPerClickNaira: number | null;
+  /** Budget ÷ price, as an estimate. Actual delivery depends on audience and inventory. */
+  estimatedImpressions: number;
+  invalidEvents: number;
+}
+
+export interface Campaign {
+  id: string;
+  ref: string;
+  kind: CampaignKind;
+  accountId: string;
+  accountName: string;
+  name: string;
+  objective: CampaignObjective;
+  format: CampaignFormat;
+  status: CampaignStatus;
+  articleId: string | null;
+  article: { title: string; slug: string; coverImageUrl: string | null; category: ArticleCategory; authorName: string; status: ArticleStatus } | null;
+  placements: Placement[];
+  targetCategories: ArticleCategory[];
+  targetCountries: string[];
+  budgetNaira: number;
+  dailyCapNaira: number | null;
+  allocatedNaira: number;
+  spentNaira: number;
+  remainingNaira: number;
+  cpmNaira: number;
+  frequencyCap: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  headline: string;
+  body: string;
+  imageUrl: string | null;
+  videoUrl: string | null;
+  ctaLabel: string;
+  destinationUrl: string | null;
+  cards: CarouselCard[];
+  utm: { source?: string; medium?: string; campaign?: string };
+  creativeVersion: number;
+  reviewNote: string | null;
+  submittedAt: string | null;
+  reviewedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  metrics: CampaignMetrics;
+  ownerName?: string;
+}
+
+export interface CampaignInput {
+  kind: CampaignKind;
+  accountId?: string;
+  name: string;
+  objective: CampaignObjective;
+  format: CampaignFormat;
+  articleId?: string | null;
+  placements: Placement[];
+  targetCategories: ArticleCategory[];
+  targetCountries: string[];
+  budgetNaira: number;
+  dailyCapNaira: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  headline: string;
+  body: string;
+  imageUrl: string | null;
+  videoUrl: string | null;
+  ctaLabel: string;
+  destinationUrl: string | null;
+  cards: CarouselCard[];
+  utm: { source?: string; medium?: string; campaign?: string };
+}
+
+export interface CampaignReport {
+  daily: Array<{ date: string; impressions: number; clicks: number; spendNaira: number }>;
+  placements: Array<{ placement: Placement; impressions: number; clicks: number }>;
+  invalid: Array<{ reason: string; count: number }>;
+  versions: Array<{ version: number; createdAt: string; headline: string }>;
+}
+
+export type AdAccountRole = 'owner' | 'manager' | 'viewer';
+
+export interface AdAccount {
+  id: string;
+  kind: 'creator' | 'business';
+  businessName: string;
+  category: string;
+  website: string;
+  phone: string;
+  registrationNumber: string;
+  address: string;
+  verificationStatus: 'unverified' | 'pending' | 'verified' | 'rejected' | 'suspended';
+  verificationNote: string | null;
+  balanceNaira: number;
+  termsAcceptedAt: string | null;
+  createdAt: string;
+  role: AdAccountRole;
+  ownerName?: string;
+  ownerEmail?: string;
+  members?: Array<{ userId: string; name: string; email: string; role: AdAccountRole }>;
+  campaignCount?: number;
+  spentNaira?: number;
+}
+
+export interface CampaignLedgerEntry {
+  id: string;
+  entryRef: string;
+  entryType: 'deposit' | 'allocate' | 'release' | 'spend' | 'refund' | 'adjustment';
+  amountNaira: number;
+  balanceAfterNaira: number;
+  campaignId: string | null;
+  campaignName: string | null;
+  referenceId: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface CampaignPaymentRecord {
+  id: string;
+  ref: string;
+  amountNaira: number;
+  status: 'pending' | 'verified' | 'failed' | 'abandoned';
+  campaignId: string | null;
+  channel: string | null;
+  createdAt: string;
+  verifiedAt: string | null;
+}
+
+export interface AdBilling {
+  account: AdAccount;
+  ledger: CampaignLedgerEntry[];
+  payments: CampaignPaymentRecord[];
+}
+
+export interface AdSlot {
+  token: string;
+  campaignId: string;
+  kind: CampaignKind;
+  /** Always shown on the slot: "Sponsored" for creator promotion, "Advertisement" for business ads. */
+  label: 'Sponsored' | 'Advertisement';
+  format: CampaignFormat;
+  headline: string;
+  body: string;
+  imageUrl: string | null;
+  videoUrl: string | null;
+  ctaLabel: string;
+  clickUrl: string;
+  cards: Array<{ imageUrl: string; headline: string; clickUrl: string }>;
+  advertiserName: string;
+  article: ArticleSummary | null;
 }

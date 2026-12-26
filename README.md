@@ -56,13 +56,15 @@ The project deploys as static files plus one Node function for `/api`, using `np
 
 1. **Import the repository** into Vercel. Leave the framework preset as "Other"; `vercel.json` sets the build.
 2. **Add a Neon database** from the Vercel Marketplace (Storage → Neon) and connect it to the project. This sets `DATABASE_URL`.
-3. **Add a Blob store** (Storage → Blob) for image uploads. This sets `BLOB_READ_WRITE_TOKEN`.
+3. **Add two Blob stores** (Storage → Blob):
+   - a public one for cover images and ad images. This sets `BLOB_READ_WRITE_TOKEN`.
+   - a private one for paid videos, PDFs and captions. Copy its read-write token into `BLOB_PRIVATE_READ_WRITE_TOKEN`. Readers then get short-lived signed links once they have paid.
 4. **Set environment variables** (see `.env.example` for all of them):
    - `SESSION_SECRET`: `openssl rand -base64 48`
    - `CRON_SECRET`: `openssl rand -hex 24`
    - `PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`
    - `APP_URL`: your public address, for example `https://www.mmsplus.online`
-   - For a Preview with demo data only: `SEED_DEMO_DATA=true`, `ENABLE_DEMO_LOGIN=true`, `DEMO_PASSWORD`
+   - For a Preview with sample data only: `SEED_DEMO_DATA=true` and `DEMO_PASSWORD` (sample accounts sign in with email and password like anyone else)
 5. **Deploy**, then create your admin account against the production database:
    ```bash
    DATABASE_URL="<production connection string>" npm run admin:create

@@ -7,6 +7,7 @@ import { HttpError, naira, parse, sha256 } from '../http.ts';
 import { rateLimit, recordFraudSignals } from '../services/guards.ts';
 import { initiatePurchase, sendReceipt, settlePayment, toPaymentDto } from '../services/payments.ts';
 import { settleTransfer } from '../services/payouts.ts';
+import { settleCampaignPayment } from './campaigns.ts';
 import { getWalletSummary, type PaymentRow } from '../services/wallet.ts';
 
 export function createPaymentsRouter(ctx: AppContext): Router {
@@ -199,6 +200,9 @@ export function paystackWebhookHandler(ctx: AppContext) {
         if (exists) {
           const result = await settlePayment(ctx, reference);
           await sendReceipt(ctx, result);
+        } else if (await ctx.db.one('SELECT 1 FROM campaign_payments WHERE payment_ref = $1', [reference])) {
+          // Advertising checkout: a separate ledger from reader credits.
+          await settleCampaignPayment(ctx, reference);
         }
       } else if (event.event === 'transfer.success' && reference) {
         await settleTransfer(ctx, reference, 'success', null);

@@ -59,21 +59,15 @@ describe('sessions', () => {
   });
 });
 
-describe('demo login', () => {
-  test('is switched off unless ENABLE_DEMO_LOGIN is set', async () => {
-    const res = await srv.client().post('/api/auth/demo-login', { demoUserId: 'usr-reader-active' });
-    assert.equal(res.status, 404);
-  });
-
-  test('never offers the admin account', async () => {
-    const demo = await startTestServer({ env: { ENABLE_DEMO_LOGIN: 'true' } });
+describe('passwordless sign-in', () => {
+  test('there is no one-click demo sign-in, even with the old flag set', async () => {
+    const flagged = await startTestServer({ env: { ENABLE_DEMO_LOGIN: 'true' } });
     try {
-      const ok = await demo.client().post('/api/auth/demo-login', { demoUserId: 'usr-reader-active' });
-      assert.equal(ok.status, 200);
-      const adminTry = await demo.client().post('/api/auth/demo-login', { demoUserId: 'usr-admin-ngozi' });
-      assert.equal(adminTry.status, 400);
+      const res = await flagged.client().post('/api/auth/demo-login', { demoUserId: 'usr-reader-active' });
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get('set-cookie'), null);
     } finally {
-      await demo.close();
+      await flagged.close();
     }
   });
 });
@@ -81,7 +75,7 @@ describe('demo login', () => {
 describe('registration and email', () => {
   test('register, verify email, then reset password', async () => {
     const c = srv.client();
-    const reg = await c.post('/api/auth/register', { name: 'Ada Lovelace', email: 'Ada@Example.com', password: 'first-password-1' });
+    const reg = await c.post('/api/auth/register', { name: 'Ada Lovelace', email: 'Ada@Example.com', password: 'first-password-1', acceptTerms: true });
     assert.equal(reg.status, 201);
     assert.equal(reg.json.user.email, 'ada@example.com');
     assert.equal(reg.json.user.emailVerified, false);
@@ -113,7 +107,7 @@ describe('registration and email', () => {
   });
 
   test('duplicate email gets a clear 409', async () => {
-    const res = await srv.client().post('/api/auth/register', { name: 'Someone', email: 'reader@mmsplus.ng', password: 'whatever-123' });
+    const res = await srv.client().post('/api/auth/register', { name: 'Someone', email: 'reader@mmsplus.ng', password: 'whatever-123', acceptTerms: true });
     assert.equal(res.status, 409);
   });
 
@@ -124,7 +118,7 @@ describe('registration and email', () => {
   });
 
   test('signup cannot pick the admin role', async () => {
-    const res = await srv.client().post('/api/auth/register', { name: 'Sneaky', email: 'sneaky@example.com', password: 'password-123', role: 'admin' });
+    const res = await srv.client().post('/api/auth/register', { name: 'Sneaky', email: 'sneaky@example.com', password: 'password-123', role: 'admin', acceptTerms: true });
     assert.equal(res.status, 201);
     assert.equal(res.json.user.role, 'reader');
   });

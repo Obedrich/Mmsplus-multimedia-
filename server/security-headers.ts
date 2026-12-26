@@ -16,12 +16,16 @@ export function securityHeaders(opts: { https: boolean; dev?: boolean }): Record
     headers['Content-Security-Policy'] = [
       "default-src 'self'",
       "script-src 'self'",
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' https://fonts.gstatic.com",
+      // Fonts are self-hosted (bundled from @fontsource).
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self'",
       // Cover images may be pasted links from any https site.
       "img-src 'self' data: blob: https:",
       // Image uploads go straight from the browser to Vercel Blob.
       "connect-src 'self' https://vercel.com https://*.blob.vercel-storage.com",
+      // Videos, report files and captions stream from Blob; linked videos embed from YouTube or Vimeo.
+      "media-src 'self' blob: https://*.blob.vercel-storage.com",
+      "frame-src https://www.youtube-nocookie.com https://player.vimeo.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

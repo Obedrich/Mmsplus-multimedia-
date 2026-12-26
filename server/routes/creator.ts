@@ -11,8 +11,13 @@ import { getCreatorBalance, requestWithdrawal, toWithdrawalDto, WITHDRAWAL_SELEC
 import { rateLimit } from '../services/guards.ts';
 import { creditCost, getSettings } from '../services/settings.ts';
 import type { ArticleRow } from '../services/wallet.ts';
+import { hostedEmbedUrl } from '../services/articles.ts';
+import { loadAssetDto, publishMedia } from './media.ts';
 
 const publishers = requireRole('creator', 'publisher', 'admin');
+
+/** A full link, or a file the platform itself serves (the sample media in the preview). */
+const mediaUrl = z.union([z.url().max(500), z.string().regex(/^\/media\/[a-z0-9/_.-]+$/i, 'Use a full https:// link.')]);
 
 const articleBody = z.object({
   title: z.string().trim().min(5, 'Headline must be at least 5 characters.').max(200),
@@ -21,13 +26,79 @@ const articleBody = z.object({
   readTimeMinutes: z.coerce.number().int().min(1).max(120).default(6),
   previewContent: z.string().trim().min(20, 'The free preview must be at least 20 characters.').max(5_000),
   fullContent: z.string().trim().min(40, 'The full story must be at least 40 characters.').max(200_000),
-  coverImageUrl: z.union([z.url().max(500), z.literal(''), z.null()]).optional(),
+  coverImageUrl: z.union([mediaUrl, z.literal(''), z.null()]).optional(),
+  contentType: z.enum(['article', 'photo', 'video', 'report']).default('article'),
+  accessType: z.enum(['free', 'premium']).default('premium'),
+  tags: z
+    .array(z.string().trim().toLowerCase().min(2).max(32).regex(/^[\p{L}\p{N} &-]+$/u, 'Tags can use letters, numbers, spaces and hyphens.'))
+    .max(8, 'Use at most 8 tags.')
+    .default([]),
+  sourceReferences: z.string().trim().max(4000).default(''),
+  gallery: z
+    .array(
+      z.object({
+        url: mediaUrl,
+        caption: z.string().trim().max(300).default(''),
+        alt: z.string().trim().min(3, 'Every image needs alt text describing it for readers who cannot see it.').max(300),
+      })
+    )
+    .max(30, 'A photo story can have at most 30 images.')
+    .default([]),
+  video: z
+    .object({
+      source: z.enum(['upload', 'youtube', 'vimeo']),
+      url: z.url().max(500).optional(),
+      assetId: z.string().max(60).optional(),
+      thumbnailUrl: z.union([mediaUrl, z.literal(''), z.null()]).optional(),
+      durationSeconds: z.coerce.number().int().min(1).max(24 * 3600).nullable().optional(),
+      captionsAssetId: z.string().max(60).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  attachmentAssetId: z.string().max(60).nullable().optional(),
+  /** The creator confirms they own, or have permission to publish, every image and video. */
+  rightsDeclared: z.boolean().default(false),
   /** draft = save only; submit = send for review (or publish straight away when review is off). */
   action: z.enum(['draft', 'submit']).default('submit'),
 });
+type ArticleBody = z.infer<typeof articleBody>;
 
 export function createCreatorRouter(ctx: AppContext): Router {
   const router = Router();
+
+  /** Checks a submission's media: formats need their media, assets must be the author's own, rights must be declared. */
+  const checkMedia = async (userId: string, body: ArticleBody) => {
+    if (body.video?.source !== 'upload' && body.video && !hostedEmbedUrl(body.video.source, body.video.url)) {
+      throw new HttpError(400, `That does not look like a ${body.video.source === 'youtube' ? 'YouTube' : 'Vimeo'} video link.`);
+    }
+    if (body.video?.source === 'upload' && !body.video.assetId) throw new HttpError(400, 'Upload the video file first.');
+    const assetIds = [body.video?.assetId, body.video?.captionsAssetId, body.attachmentAssetId].filter((x): x is string => Boolean(x));
+    if (assetIds.length) {
+      const owned = await ctx.db.query<{ id: string; kind: string }>('SELECT id, kind FROM media_assets WHERE id = ANY($1) AND owner_id = $2', [assetIds, userId]);
+      if (owned.length !== new Set(assetIds).size) throw new HttpError(403, 'You can only attach media you uploaded.');
+      const kindOf = new Map(owned.map((a) => [a.id, a.kind]));
+      if (body.video?.assetId && kindOf.get(body.video.assetId) !== 'video') throw new HttpError(400, 'The video upload is not a video file.');
+      if (body.attachmentAssetId && kindOf.get(body.attachmentAssetId) !== 'document') throw new HttpError(400, 'The report file must be a document.');
+    }
+    if (body.action !== 'submit') return;
+    if (body.contentType === 'photo' && body.gallery.length === 0) throw new HttpError(400, 'Add at least one photo to a photo story.');
+    if (body.contentType === 'video' && !body.video) throw new HttpError(400, 'Add the video: upload a file or paste a YouTube or Vimeo link.');
+    if (body.contentType === 'report' && !body.attachmentAssetId) throw new HttpError(400, 'Attach the report document (PDF) before submitting.');
+    if ((body.gallery.length > 0 || body.video) && !body.rightsDeclared) {
+      throw new HttpError(400, 'Confirm that you own the images and video, or have permission to publish them.');
+    }
+  };
+
+  const mediaColumns = (body: ArticleBody) => [
+    body.contentType,
+    body.accessType,
+    body.tags,
+    body.sourceReferences,
+    JSON.stringify(body.gallery),
+    body.video ? JSON.stringify({ ...body.video, thumbnailUrl: body.video.thumbnailUrl || null }) : null,
+    body.attachmentAssetId || null,
+    body.rightsDeclared,
+  ];
 
   router.get('/creator/dashboard', publishers, async (req: AuthedRequest, res) => {
     const creatorId = req.authUser!.id;
@@ -56,8 +127,13 @@ export function createCreatorRouter(ctx: AppContext): Router {
       credits: number;
       gross: number;
       creator: number;
+      content_type: EditableArticle['contentType'];
+      access_type: EditableArticle['accessType'];
+      price_credits: number | null;
+      takedown_reason: string | null;
     }>(
       `SELECT a.id, a.slug, a.title, a.category, a.status, a.review_note, a.published_at, a.updated_at,
+              a.content_type, a.access_type, a.price_credits, a.takedown_reason,
               count(e.id)::int AS reads, COALESCE(SUM(u.credits_charged), 0)::int AS credits,
               COALESCE(SUM(e.gross_kobo), 0)::bigint AS gross, COALESCE(SUM(e.creator_share_kobo), 0)::bigint AS creator
        FROM articles a
@@ -87,6 +163,41 @@ export function createCreatorRouter(ctx: AppContext): Router {
     );
     const withdrawals = await ctx.db.query(`${WITHDRAWAL_SELECT} WHERE w.creator_id = $1 ORDER BY w.requested_at DESC`, [creatorId]);
 
+    // Audience: measured events, one per visitor per story per day (bots and refreshes excluded).
+    const events = await ctx.db.query<{ article_id: string; kind: string; n: number; watch: number }>(
+      `SELECT article_id, kind, count(*)::int AS n, COALESCE(SUM(watch_seconds), 0)::int AS watch
+       FROM content_events WHERE creator_id = $1 AND article_id IS NOT NULL GROUP BY article_id, kind`,
+      [creatorId]
+    );
+    const ev = new Map<string, Record<string, { n: number; watch: number }>>();
+    for (const e of events) ev.set(e.article_id, { ...(ev.get(e.article_id) ?? {}), [e.kind]: { n: e.n, watch: e.watch } });
+    const ratings = await ctx.db.query<{ article_id: string; average: number; count: number }>(
+      `SELECT r.article_id, round(avg(r.rating)::numeric, 1)::float AS average, count(*)::int AS count
+       FROM article_ratings r JOIN articles a ON a.id = r.article_id WHERE a.author_id = $1 GROUP BY r.article_id`,
+      [creatorId]
+    );
+    const ratingOf = new Map(ratings.map((r) => [r.article_id, r]));
+    const comments = await ctx.db.query<{ article_id: string; n: number }>(
+      `SELECT c.article_id, count(*)::int AS n FROM comments c JOIN articles a ON a.id = c.article_id
+       WHERE a.author_id = $1 AND c.status = 'visible' GROUP BY c.article_id`,
+      [creatorId]
+    );
+    const commentsOf = new Map(comments.map((c) => [c.article_id, c.n]));
+    const daily = await ctx.db.query<{ day: string; views: number; qualified: number; unlocks: number }>(
+      `SELECT d::date::text AS day,
+         (SELECT count(*)::int FROM content_events WHERE creator_id = $1 AND kind = 'open' AND day = d::date) AS views,
+         (SELECT count(*)::int FROM content_events WHERE creator_id = $1 AND kind = 'qualified_read' AND day = d::date) AS qualified,
+         (SELECT count(*)::int FROM creator_earnings WHERE creator_id = $1 AND status = 'available' AND created_at::date = d::date) AS unlocks
+       FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, interval '1 day') AS d ORDER BY d`,
+      [creatorId]
+    );
+    const followers = (await ctx.db.one<{ n: number }>('SELECT count(*)::int AS n FROM follows WHERE creator_id = $1', [creatorId]))!.n;
+    const profileVisits = (await ctx.db.one<{ n: number }>(
+      "SELECT count(*)::int AS n FROM content_events WHERE creator_id = $1 AND kind = 'profile_visit'",
+      [creatorId]
+    ))!.n;
+    const sum = (kind: string, field: 'n' | 'watch' = 'n') => events.filter((e) => e.kind === kind).reduce((t, e) => t + e[field], 0);
+
     const now = ctx.now();
     const holdMs = settings.earningsHoldDays * 86_400_000;
     const data: CreatorDashboardData = {
@@ -104,7 +215,15 @@ export function createCreatorRouter(ctx: AppContext): Router {
         isWithdrawalDay: isLagosThursday(now),
         nextThursdayLabel: formatShortDate(getNextThursdayDate(now)),
         earningsHoldDays: settings.earningsHoldDays,
+        followers,
+        profileVisits,
+        totalViews: sum('open'),
+        totalQualifiedReads: sum('qualified_read'),
+        totalVideoViews: sum('video_qualified'),
+        totalWatchSeconds: sum('video_start', 'watch'),
+        totalShares: sum('share'),
       },
+      dailyAudience: daily.map((d) => ({ date: d.day, views: d.views, qualifiedReads: d.qualified, unlocks: d.unlocks })),
       articles: articles.map((a) => ({
         id: a.id,
         slug: a.slug,
@@ -112,7 +231,18 @@ export function createCreatorRouter(ctx: AppContext): Router {
         category: a.category,
         status: a.status,
         reviewNote: a.review_note,
-        creditCost: creditCost(settings, a.category),
+        creditCost: a.access_type === 'free' ? 0 : creditCost(settings, a.category, a.price_credits),
+        contentType: a.content_type,
+        accessType: a.access_type,
+        takedownReason: a.takedown_reason,
+        views: ev.get(a.id)?.open?.n ?? 0,
+        qualifiedReads: ev.get(a.id)?.qualified_read?.n ?? 0,
+        videoViews: ev.get(a.id)?.video_qualified?.n ?? 0,
+        watchSeconds: ev.get(a.id)?.video_start?.watch ?? 0,
+        shares: ev.get(a.id)?.share?.n ?? 0,
+        comments: commentsOf.get(a.id) ?? 0,
+        ratingAverage: ratingOf.get(a.id)?.average ?? null,
+        ratingCount: ratingOf.get(a.id)?.count ?? 0,
         readsCount: a.reads,
         creditsConsumed: a.credits,
         grossNaira: naira(a.gross),
@@ -162,6 +292,18 @@ export function createCreatorRouter(ctx: AppContext): Router {
       status: a.status,
       reviewNote: a.review_note,
       hasUnlocks: Boolean(unlocks),
+      contentType: a.content_type,
+      accessType: a.access_type,
+      tags: a.tags ?? [],
+      sourceReferences: a.source_references ?? '',
+      gallery: a.gallery ?? [],
+      video: a.video,
+      attachment: await loadAssetDto(ctx.db, a.attachment_asset_id),
+      videoAsset: await loadAssetDto(ctx.db, a.video?.assetId),
+      captionsAsset: await loadAssetDto(ctx.db, a.video?.captionsAssetId),
+      rightsDeclared: Boolean(a.rights_declared_at),
+      priceCredits: a.price_credits,
+      takedownReason: a.takedown_reason,
     };
     res.json({ article });
   });
@@ -181,16 +323,20 @@ export function createCreatorRouter(ctx: AppContext): Router {
     await rateLimit(ctx.db, `article-create:${user.id}`, 20, 60 * 60);
     const id = makeId('art');
     const slug = `${slugify(body.title) || 'story'}-${crypto.randomBytes(3).toString('hex')}`;
+    await checkMedia(user.id, body);
     const status = body.action === 'draft' ? 'draft' : await statusForSubmit(user.role);
     await ctx.db.query(
       `INSERT INTO articles (id, slug, title, subtitle, category, author_id, author_name, read_time_minutes,
-         preview_content, full_content, cover_image_url, status, submitted_at, published_at)
+         preview_content, full_content, cover_image_url, status, submitted_at, published_at,
+         content_type, access_type, tags, source_references, gallery, video, attachment_asset_id, rights_declared_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
          CASE WHEN $12 = 'draft' THEN NULL ELSE now() END,
-         CASE WHEN $12 = 'published' THEN now() ELSE NULL END)`,
+         CASE WHEN $12 = 'published' THEN now() ELSE NULL END,
+         $13, $14, $15, $16, $17::jsonb, $18::jsonb, $19, CASE WHEN $20 THEN now() ELSE NULL END)`,
       [id, slug, body.title, body.subtitle, body.category, user.id, user.name, body.readTimeMinutes, body.previewContent,
-        body.fullContent, body.coverImageUrl || null, status]
+        body.fullContent, body.coverImageUrl || null, status, ...mediaColumns(body)]
     );
+    if (status === 'published') await publishMedia(ctx.db, id);
     res.status(201).json({ articleId: id, slug, status });
   });
 
@@ -199,6 +345,8 @@ export function createCreatorRouter(ctx: AppContext): Router {
     const existing = await loadOwnArticle(req);
     const body = parse(articleBody, req.body);
     if (existing.status === 'archived') throw new HttpError(409, 'Restore this article before editing it.');
+    if (existing.status === 'taken_down') throw new HttpError(409, 'This story was taken down. You can appeal the decision from your studio.');
+    await checkMedia(user.id, body);
 
     let status = existing.status;
     if (existing.status !== 'published') {
@@ -217,11 +365,14 @@ export function createCreatorRouter(ctx: AppContext): Router {
          full_content = $6, cover_image_url = $7, status = $8, updated_at = now(),
          review_note = CASE WHEN $8 = 'pending_review' THEN NULL ELSE review_note END,
          submitted_at = CASE WHEN $8 = 'pending_review' AND status <> 'pending_review' THEN now() ELSE submitted_at END,
-         published_at = CASE WHEN $8 = 'published' THEN COALESCE(published_at, now()) ELSE published_at END
+         published_at = CASE WHEN $8 = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
+         content_type = $10, access_type = $11, tags = $12, source_references = $13, gallery = $14::jsonb, video = $15::jsonb,
+         attachment_asset_id = $16, rights_declared_at = CASE WHEN $17 THEN COALESCE(rights_declared_at, now()) ELSE NULL END
        WHERE id = $9`,
       [body.title, body.subtitle, body.category, body.readTimeMinutes, body.previewContent, body.fullContent,
-        body.coverImageUrl || null, status, existing.id]
+        body.coverImageUrl || null, status, existing.id, ...mediaColumns(body)]
     );
+    if (status === 'published') await publishMedia(ctx.db, existing.id);
     res.json({ articleId: existing.id, slug: existing.slug, status });
   });
 

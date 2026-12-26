@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { normalizeReferralCode, normalizeSignupRole, validateReferralAttribution } from '../../src/lib/walletEngine.ts';
-import type { UserProfile, UserRole, UserStatus } from '../../src/types/mms.ts';
+import type { StaffRole, UserProfile, UserRole, UserStatus } from '../../src/types/mms.ts';
+import { permissionsFor } from '../permissions.ts';
+import { readPrefs } from '../services/notify.ts';
 import {
   type AuthedRequest,
   clearSessionCookie,
@@ -35,9 +37,11 @@ export interface UserRow {
   session_version: number;
   signup_ip_hash: string | null;
   created_at: string;
+  notification_prefs?: unknown;
+  terms_accepted_at?: string | null;
 }
 
-export function toUserDto(u: UserRow): UserProfile {
+export function toUserDto(u: UserRow, staffRoles: StaffRole[] = []): UserProfile {
   return {
     id: u.id,
     name: u.name,
@@ -50,7 +54,14 @@ export function toUserDto(u: UserRow): UserProfile {
     referredByUserId: u.referred_by_user_id,
     emailVerified: Boolean(u.email_verified_at),
     createdAt: u.created_at,
+    staffRoles,
+    permissions: u.status === 'active' ? permissionsFor(u.role, staffRoles) : [],
+    notificationPrefs: readPrefs(u.notification_prefs),
   };
+}
+
+export async function loadStaffRoles(q: Queryable, userId: string): Promise<StaffRole[]> {
+  return (await q.query<{ role: StaffRole }>('SELECT role FROM user_roles WHERE user_id = $1 ORDER BY role', [userId])).map((r) => r.role);
 }
 
 /** Readable, unique invite code such as MMS-AMAKA4F2. */
@@ -102,12 +113,13 @@ const registerSchema = z.object({
   password,
   role: z.string().optional(),
   referralCode: z.string().max(40).optional(),
+  acceptTerms: z
+    .boolean({ error: 'Please accept the Terms of Use and Privacy Notice to create an account.' })
+    .refine((v) => v === true, 'Please accept the Terms of Use and Privacy Notice to create an account.'),
+  productNews: z.boolean().optional(),
 });
 
 const loginSchema = z.object({ email, password: z.string().min(1, 'Password is required.').max(200) });
-
-/** Personas available only when ENABLE_DEMO_LOGIN=true (local and preview). Admin is never one of them. */
-export const DEMO_PERSONA_IDS = ['usr-reader-active', 'usr-reader-zero', 'usr-publisher-lagos', 'usr-creator-chidi'];
 
 export function createAuthRouter(ctx: AppContext): Router {
   const router = Router();
@@ -116,7 +128,7 @@ export function createAuthRouter(ctx: AppContext): Router {
   const startSession = async (res: Response, user: UserRow) => {
     setSessionCookie(res, signSessionToken(user.id, user.session_version, ctx.config.sessionSecret), secure);
     await ctx.db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
-    return { user: toUserDto(user), wallet: await getWalletSummary(ctx.db, user.id) };
+    return { user: toUserDto(user, await loadStaffRoles(ctx.db, user.id)), wallet: await getWalletSummary(ctx.db, user.id) };
   };
 
   router.post('/register', async (req, res) => {
@@ -148,9 +160,11 @@ export function createAuthRouter(ctx: AppContext): Router {
       user = await ctx.db.tx(async (q) => {
         const settings = await getSettings(q);
         const row = (await q.one<UserRow>(
-          `INSERT INTO users (id, name, email, password_hash, role, referral_code, referred_by_user_id, signup_ip_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-          [userId, body.name, body.email, passHash, role, generateReferralCode(body.name, userId), referrer?.id ?? null, ipHash]
+          `INSERT INTO users (id, name, email, password_hash, role, referral_code, referred_by_user_id, signup_ip_hash,
+             terms_accepted_at, notification_prefs)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9) RETURNING *`,
+          [userId, body.name, body.email, passHash, role, generateReferralCode(body.name, userId), referrer?.id ?? null, ipHash,
+            JSON.stringify({ productNews: Boolean(body.productNews) })]
         ))!;
         await ensureWallet(q, userId);
         if (referrer) {
@@ -208,22 +222,13 @@ export function createAuthRouter(ctx: AppContext): Router {
     res.json({ ok: true });
   });
 
-  router.post('/demo-login', async (req, res) => {
-    if (!ctx.config.demoLoginEnabled) throw new HttpError(404, 'Not found.');
-    const { demoUserId } = parse(z.object({ demoUserId: z.string() }), req.body);
-    if (!DEMO_PERSONA_IDS.includes(demoUserId)) throw new HttpError(400, 'Unknown demo persona.');
-    const user = await ctx.db.one<UserRow>('SELECT * FROM users WHERE id = $1', [demoUserId]);
-    if (!user) throw new HttpError(404, 'Demo data is not loaded. Run npm run db:seed.');
-    res.json(await startSession(res, user));
-  });
-
   router.get('/me', async (req: AuthedRequest, res) => {
     if (!req.authUser) {
       res.json({ user: null, wallet: null });
       return;
     }
     const user = (await ctx.db.one<UserRow>('SELECT * FROM users WHERE id = $1', [req.authUser.id]))!;
-    res.json({ user: toUserDto(user), wallet: await getWalletSummary(ctx.db, user.id) });
+    res.json({ user: toUserDto(user, await loadStaffRoles(ctx.db, user.id)), wallet: await getWalletSummary(ctx.db, user.id) });
   });
 
   router.post('/verify-email', async (req, res) => {
@@ -311,7 +316,7 @@ export function createAuthRouter(ctx: AppContext): Router {
       // Keep the denormalised byline on the author's articles in step.
       await ctx.db.query('UPDATE articles SET author_name = $1 WHERE author_id = $2', [body.name, user.id]);
     }
-    res.json({ user: toUserDto(user) });
+    res.json({ user: toUserDto(user, await loadStaffRoles(ctx.db, user.id)) });
   });
 
   return router;

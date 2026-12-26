@@ -4,9 +4,19 @@ import { type AuthedRequest, requireAuth } from '../auth.ts';
 import type { AppContext } from '../context.ts';
 import { HttpError } from '../http.ts';
 import { rateLimit } from '../services/guards.ts';
+import { getSettings } from '../services/settings.ts';
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+/** Media a creator or advertiser can upload. Video, documents and captions are paid media and stay private. */
+const MEDIA_KINDS: Record<string, { types: string[]; maxBytes: number; private: boolean }> = {
+  'gallery-image': { types: IMAGE_TYPES, maxBytes: MAX_IMAGE_BYTES, private: false },
+  'ad-image': { types: IMAGE_TYPES, maxBytes: MAX_IMAGE_BYTES, private: false },
+  video: { types: ['video/mp4', 'video/webm', 'video/quicktime'], maxBytes: 0, private: true },
+  document: { types: ['application/pdf'], maxBytes: 0, private: true },
+  captions: { types: ['text/vtt'], maxBytes: 512 * 1024, private: true },
+};
 
 /**
  * Issues short-lived Vercel Blob client tokens so the browser uploads images
@@ -27,26 +37,43 @@ export function createUploadsRouter(ctx: AppContext): Router {
     }
     await rateLimit(ctx.db, `upload:${user.id}`, 40, 60 * 60);
 
+    // clientPayload names what is being uploaded; older clients send 'avatar' or nothing.
+    let kind = 'article-image';
+    try {
+      const payload = (body.payload as { clientPayload?: string | null } | undefined)?.clientPayload ?? null;
+      if (payload === 'avatar') kind = 'avatar';
+      else if (payload) kind = (JSON.parse(payload) as { kind?: string }).kind ?? kind;
+    } catch {
+      throw new HttpError(400, 'Unsupported upload request.');
+    }
+    const media = MEDIA_KINDS[kind];
+    if (!media && kind !== 'avatar' && kind !== 'article-image') throw new HttpError(400, 'Unsupported upload type.');
+    const settings = await getSettings(ctx.db);
+    // Paid media goes to the private store when one is connected.
+    const token = media?.private && ctx.config.blobPrivateToken ? ctx.config.blobPrivateToken : ctx.config.blobToken;
+
     const result = await handleUpload({
-      token: ctx.config.blobToken,
+      token,
       request: req,
       body,
-      onBeforeGenerateToken: async (pathname, clientPayload) => {
-        const kind = clientPayload === 'avatar' ? 'avatars' : 'articles';
-        if (kind === 'articles' && !['creator', 'publisher', 'admin'].includes(user.role)) {
-          throw new HttpError(403, 'Only creator accounts can upload article images.');
+      onBeforeGenerateToken: async (pathname) => {
+        if (kind !== 'avatar' && !['creator', 'publisher', 'admin'].includes(user.role) && !user.staffRoles.includes('advertiser')) {
+          throw new HttpError(403, 'Only creator and advertiser accounts can upload media.');
         }
         // Keep every upload inside the user's own folder.
-        const expectedPrefix = `${kind}/${user.id}/`;
+        const folder = kind === 'avatar' ? 'avatars' : kind === 'article-image' ? 'articles' : 'media';
+        const expectedPrefix = `${folder}/${user.id}/`;
         if (!pathname.startsWith(expectedPrefix) || pathname.includes('..')) {
           throw new HttpError(400, `Uploads must go under ${expectedPrefix}`);
         }
+        const maxBytes =
+          kind === 'video' ? settings.maxVideoMb * 1024 * 1024 : kind === 'document' ? settings.maxDocumentMb * 1024 * 1024 : media ? media.maxBytes : MAX_IMAGE_BYTES;
         return {
-          allowedContentTypes: IMAGE_TYPES,
-          maximumSizeInBytes: MAX_IMAGE_BYTES,
+          allowedContentTypes: media ? media.types : IMAGE_TYPES,
+          maximumSizeInBytes: maxBytes,
           addRandomSuffix: true,
-          cacheControlMaxAge: 60 * 60 * 24 * 365,
-          validUntil: Date.now() + 10 * 60 * 1000,
+          cacheControlMaxAge: media?.private ? 60 : 60 * 60 * 24 * 365,
+          validUntil: Date.now() + 30 * 60 * 1000,
         };
       },
     });

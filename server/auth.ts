@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
-import type { UserRole, UserStatus } from '../src/types/mms.ts';
+import type { Permission, StaffRole, UserRole, UserStatus } from '../src/types/mms.ts';
+import { permissionsFor } from './permissions.ts';
 import type { AppContext } from './context.ts';
 import { HttpError } from './http.ts';
 
@@ -91,6 +92,8 @@ export interface AuthUser {
   status: UserStatus;
   emailVerified: boolean;
   sessionVersion: number;
+  staffRoles: StaffRole[];
+  permissions: Permission[];
 }
 
 export interface AuthedRequest extends Request {
@@ -112,11 +115,14 @@ export function attachUser(ctx: AppContext) {
           status: UserStatus;
           email_verified_at: string | null;
           session_version: number;
+          staff_roles: StaffRole[];
         }>(
-          'SELECT id, name, email, role, status, email_verified_at, session_version FROM users WHERE id = $1',
+          `SELECT id, name, email, role, status, email_verified_at, session_version,
+             ARRAY(SELECT r.role FROM user_roles r WHERE r.user_id = users.id ORDER BY r.role) AS staff_roles
+           FROM users WHERE id = $1`,
           [payload.userId]
         );
-        if (row && row.session_version === payload.v) {
+        if (row && row.session_version === payload.v && row.status !== 'deleted') {
           req.authUser = {
             id: row.id,
             name: row.name,
@@ -125,6 +131,9 @@ export function attachUser(ctx: AppContext) {
             status: row.status,
             emailVerified: Boolean(row.email_verified_at),
             sessionVersion: row.session_version,
+            staffRoles: row.staff_roles ?? [],
+            // Suspended accounts keep no staff powers.
+            permissions: row.status === 'active' ? permissionsFor(row.role, row.staff_roles ?? []) : [],
           };
         }
       }
@@ -137,7 +146,7 @@ export function requireAuth(req: AuthedRequest, _res: Response, next: NextFuncti
   if (!req.authUser) {
     throw new HttpError(401, 'Please sign in to continue.');
   }
-  if (req.authUser.status === 'suspended') {
+  if (req.authUser.status !== 'active') {
     throw new HttpError(403, 'Your account is suspended. Contact MMS PLUS support.', { suspended: true });
   }
   next();

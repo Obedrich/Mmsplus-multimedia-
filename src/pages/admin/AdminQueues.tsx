@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Alert, Badge, Button, EmptyState, errorMessage, Select, Spinner, statusTone, Table } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
+import { useSession } from '../../lib/session.tsx';
 import { ARTICLE_STATUS_LABEL, dateTime, naira, timeAgo, WITHDRAWAL_STATUS_LABEL } from '../../lib/format.ts';
 import type { AdminArticleRow, AdminCommentRow, RefundRequestRecord, WithdrawalRecord } from '../../types/mms.ts';
 import { NoteDialog, type NoteRequest, useAdminAction } from './shared.tsx';
 
-function useList<T>(load: (filter: string) => Promise<T[]>, initial: string) {
+export function useList<T>(load: (filter: string) => Promise<T[]>, initial: string) {
   const [filter, setFilter] = useState(initial);
   const [rows, setRows] = useState<T[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +37,8 @@ export function ReviewTab({ onChange }: { onChange: () => void }) {
     onChange();
   });
   const [note, setNote] = useState<NoteRequest | null>(null);
+  const { user, settings } = useSession();
+  const superAdmin = user?.permissions.includes('admin') ?? false;
 
   return (
     <div>
@@ -46,6 +49,7 @@ export function ReviewTab({ onChange }: { onChange: () => void }) {
           <option value="pending_review">Waiting for review</option>
           <option value="published">Published</option>
           <option value="rejected">Sent back</option>
+          <option value="taken_down">Taken down</option>
           <option value="archived">Archived</option>
           <option value="all">All (except drafts)</option>
         </Select>
@@ -70,8 +74,14 @@ export function ReviewTab({ onChange }: { onChange: () => void }) {
               <tr key={a.id}>
                 <td className="max-w-md">
                   <Link to={`/articles/${a.slug}`} target="_blank" className="font-semibold hover:underline">{a.title}</Link>
-                  <div className="text-xs text-[#6B7280] dark:text-[#94A3B8]">{a.authorName} · {a.category}</div>
-                  {a.reviewNote && <div className="text-xs mt-1 text-[#92400E] dark:text-[#FCD34D]">Note: {a.reviewNote}</div>}
+                  <div className="text-xs text-ink-3">
+                    {a.authorName} · {a.category} · {a.contentType} ·{' '}
+                    {a.accessType === 'free' ? 'free' : `${a.priceCredits ?? settings?.categoryCredits[a.category] ?? '?'} credits${a.priceCredits ? ' (set by admin)' : ''}`}
+                  </div>
+                  {!a.rightsDeclared && a.status === 'pending_review' && <div className="text-xs mt-1 text-negative">The author has not confirmed they hold the rights.</div>}
+                  {a.openReports > 0 && <div className="text-xs mt-1 text-negative">{a.openReports} open report{a.openReports === 1 ? '' : 's'}</div>}
+                  {a.reviewNote && <div className="text-xs mt-1 text-caution">Note: {a.reviewNote}</div>}
+                  {a.takedownReason && <div className="text-xs mt-1 text-negative">Taken down: {a.takedownReason}</div>}
                 </td>
                 <td>
                   <Badge tone={statusTone(a.status)}>{ARTICLE_STATUS_LABEL[a.status]}</Badge>
@@ -123,7 +133,50 @@ export function ReviewTab({ onChange }: { onChange: () => void }) {
                         >
                           Archive
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() =>
+                            setNote({
+                              title: 'Take down for breaking the rules',
+                              label: 'Reason (shown to the author, who can appeal)',
+                              confirmLabel: 'Take down',
+                              danger: true,
+                              minLength: 10,
+                              placeholder: 'For example: the photos belong to another publisher, who has reported it.',
+                              onSubmit: (n) => run(a.id, () => api.admin.takeDown(a.id, n), 'Story taken down. Its media is blocked and its promotions stopped.'),
+                            })
+                          }
+                        >
+                          Take down
+                        </Button>
                       </>
+                    )}
+                    {a.status === 'taken_down' && (
+                      <Button size="sm" variant="secondary" loading={busyId === a.id} onClick={() => run(a.id, () => api.admin.reinstate(a.id), 'Story reinstated.')}>
+                        Reinstate
+                      </Button>
+                    )}
+                    {superAdmin && a.accessType === 'premium' && a.status !== 'draft' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setNote({
+                            title: `Price for “${a.title}”`,
+                            label: 'Credits to unlock. Leave empty to use the section price.',
+                            confirmLabel: 'Save price',
+                            placeholder: String(a.priceCredits ?? settings?.categoryCredits[a.category] ?? ''),
+                            onSubmit: (n) => {
+                              const v = n ? Number(n) : null;
+                              if (v !== null && (!Number.isInteger(v) || v < 1 || v > 10_000)) return Promise.reject(new Error('Enter a whole number of credits, at least 1.'));
+                              return run(a.id, () => api.admin.setPricing(a.id, v), v ? `Price set to ${v} credits.` : 'Back to the section price.');
+                            },
+                          })
+                        }
+                      >
+                        Price
+                      </Button>
                     )}
                     {a.status === 'archived' && (
                       <Button size="sm" variant="secondary" onClick={() => run(a.id, () => api.admin.restoreArticle(a.id), 'Story restored.')}>
@@ -171,7 +224,7 @@ export function PayoutsTab({ onChange }: { onChange: () => void }) {
           <option value="rejected">Rejected</option>
           <option value="all">All</option>
         </Select>
-        <span className="text-xs text-[#6B7280] dark:text-[#94A3B8]">
+        <span className="text-xs text-ink-3">
           {paystackEnabled ? 'Paystack Transfers are available for verified accounts.' : 'Paystack is not set up: pay by bank transfer and mark as paid.'}
         </span>
       </div>
@@ -197,8 +250,8 @@ export function PayoutsTab({ onChange }: { onChange: () => void }) {
                 <tr key={w.id}>
                   <td>
                     <div className="font-semibold">{w.creatorName}</div>
-                    <div className="text-xs text-[#6B7280] dark:text-[#94A3B8]">{w.creatorEmail}</div>
-                    <div className="font-mono text-[10px] text-[#9CA3AF]">{w.withdrawalRef} · {dateTime(w.requestedAt)}</div>
+                    <div className="text-xs text-ink-3">{w.creatorEmail}</div>
+                    <div className="font-mono text-[10px] text-ink-4">{w.withdrawalRef} · {dateTime(w.requestedAt)}</div>
                   </td>
                   <td className="font-mono font-semibold">{naira(w.amountNaira)}</td>
                   <td className="text-xs">
@@ -208,7 +261,7 @@ export function PayoutsTab({ onChange }: { onChange: () => void }) {
                   </td>
                   <td>
                     <Badge tone={statusTone(w.status)}>{WITHDRAWAL_STATUS_LABEL[w.status]}</Badge>
-                    {(w.failureReason || w.adminNote) && <div className="mt-1 text-xs text-[#6B7280] dark:text-[#94A3B8] max-w-[220px]">{w.failureReason ?? w.adminNote}</div>}
+                    {(w.failureReason || w.adminNote) && <div className="mt-1 text-xs text-ink-3 max-w-[220px]">{w.failureReason ?? w.adminNote}</div>}
                   </td>
                   <td>
                     {actionable && (
@@ -307,7 +360,7 @@ export function RefundsTab({ onChange }: { onChange: () => void }) {
               <tr key={r.id}>
                 <td>
                   {r.userName}
-                  <div className="text-xs text-[#6B7280] dark:text-[#94A3B8]">{r.userEmail}</div>
+                  <div className="text-xs text-ink-3">{r.userEmail}</div>
                 </td>
                 <td>
                   {r.articleTitle}
@@ -316,7 +369,7 @@ export function RefundsTab({ onChange }: { onChange: () => void }) {
                 <td className="max-w-sm text-xs whitespace-pre-line">{r.reason}</td>
                 <td>
                   <Badge tone={statusTone(r.status)}>{r.status}</Badge>
-                  {r.adminNote && <div className="mt-1 text-xs text-[#6B7280]">{r.adminNote}</div>}
+                  {r.adminNote && <div className="mt-1 text-xs text-ink-3">{r.adminNote}</div>}
                 </td>
                 <td>
                   {r.status === 'open' && (

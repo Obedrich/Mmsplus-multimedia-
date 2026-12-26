@@ -1,24 +1,60 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router';
-import { Archive, ArchiveRestore, Pencil, PenTool, Trash2 } from 'lucide-react';
-import { Alert, Badge, Button, Card, EmptyState, errorMessage, Field, Input, Page, PageHeader, Select, Spinner, Stat, statusTone, Table, Tabs } from '../components/ui.tsx';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { Archive, ArchiveRestore, ArrowRight, BadgeCheck, Megaphone, Pencil, PenTool, Scale, Trash2 } from 'lucide-react';
+import { CategoryLabel } from '../components/ArticleCard.tsx';
+import { DailyBars } from '../components/DailyBars.tsx';
+import { SpotPayout } from '../components/art/Spots.tsx';
+import {
+  Alert,
+  Badge,
+  Button,
+  buttonClass,
+  Card,
+  EmptyState,
+  errorMessage,
+  Field,
+  IconButton,
+  Input,
+  Modal,
+  Page,
+  PageHeader,
+  Select,
+  Skeleton,
+  Spinner,
+  Stat,
+  statusTone,
+  Table,
+  Tabs,
+  Textarea,
+} from '../components/ui.tsx';
+import { formatDuration } from '../components/MediaUpload.tsx';
 import { api } from '../lib/api.ts';
-import { ARTICLE_STATUS_LABEL, dateTime, naira, WITHDRAWAL_STATUS_LABEL } from '../lib/format.ts';
+import { ARTICLE_STATUS_LABEL, dateTime, greeting, naira, plural, WITHDRAWAL_STATUS_LABEL } from '../lib/format.ts';
 import { useSession } from '../lib/session.tsx';
 import { useDocumentTitle } from '../lib/useDocumentTitle.ts';
-import type { Bank, CreatorDashboardData } from '../types/mms.ts';
+import type { AppealRecord, Bank, CreatorArticleRow, CreatorDashboardData } from '../types/mms.ts';
 
-type Tab = 'stories' | 'earnings' | 'payouts';
+type Tab = 'stories' | 'audience' | 'earnings' | 'payouts';
+const TABS: Tab[] = ['stories', 'audience', 'earnings', 'payouts'];
 
 export function StudioPage() {
-  useDocumentTitle('Creator Studio');
+  useDocumentTitle('Creator studio');
   const location = useLocation();
+  const { user } = useSession();
   const [data, setData] = useState<CreatorDashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>((location.state as { notice?: string } | null)?.notice ?? null);
-  const [tab, setTab] = useState<Tab>('stories');
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TABS.includes(params.get('tab') as Tab) ? (params.get('tab') as Tab) : 'stories';
+  const setTab = (t: Tab) => setParams(t === 'stories' ? {} : { tab: t }, { replace: true });
+  const [appeals, setAppeals] = useState<AppealRecord[]>([]);
+  const [appealFor, setAppealFor] = useState<CreatorArticleRow | null>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(() => api.creatorDashboard().then(setData).catch((err) => setError(errorMessage(err))), []);
+  const load = useCallback(() => {
+    api.appeals().then((r) => setAppeals(r.appeals.filter((a) => a.targetType === 'article'))).catch(() => undefined);
+    return api.creatorDashboard().then(setData).catch((err) => setError(errorMessage(err)));
+  }, []);
   useEffect(() => {
     load();
   }, [load]);
@@ -34,103 +70,198 @@ export function StudioPage() {
     }
   };
 
+  const goToPayouts = () => {
+    setTab('payouts');
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+
+  const firstName = user?.name.replace(/^(dr|mr|mrs|ms|engr|prof|capt)\.?\s+/i, '').split(/\s+/)[0] ?? '';
   const m = data?.metrics;
+  const inReview = data?.articles.filter((a) => a.status === 'pending_review').length ?? 0;
+
   return (
     <Page>
       <PageHeader
-        title="Creator Studio"
-        eyebrow="Write · Publish · Earn 80%"
+        eyebrow="Creator studio"
+        title={`${greeting()}, ${firstName}`}
         actions={
-          <Link to="/studio/articles/new" className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold bg-[#D4AF37] text-[#0B1933] hover:bg-[#E7C452]">
-            <PenTool className="w-4 h-4" /> Write a story
-          </Link>
+          <>
+            <Link to="/ads?tab=promotions" className={buttonClass('secondary', 'lg')}>
+              <Megaphone className="w-4 h-4" /> Promotions
+            </Link>
+            <Link to="/studio/articles/new" className={buttonClass('gold', 'lg')}>
+              <PenTool className="w-4 h-4" /> Write a story
+            </Link>
+          </>
         }
-      />
-      {notice && <Alert tone="success" className="mb-4">{notice}</Alert>}
-      {error && <Alert tone="error" className="mb-4">{error}</Alert>}
+      >
+        Write, publish and keep 80% of every paid read.
+        {inReview > 0 && ` ${plural(inReview, 'story is', 'stories are')} with the editors now.`}
+      </PageHeader>
+
+      {notice && (
+        <Alert tone="success" className="mb-6">
+          {notice}
+        </Alert>
+      )}
+      {error && (
+        <Alert tone="error" className="mb-6">
+          {error}
+        </Alert>
+      )}
+
       {!data || !m ? (
-        !error && <Spinner />
+        !error && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} className="h-[104px] rounded-xl" />
+              ))}
+            </div>
+            <Skeleton className="h-[300px] rounded-xl" />
+          </div>
+        )
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-            <Stat label="Paid reads" value={m.totalReads.toLocaleString('en-NG')} hint={`${m.totalCreditsConsumed.toLocaleString('en-NG')} credits`} />
-            <Stat label="Your 80%" value={naira(m.creatorShareNaira)} hint={`of ${naira(m.grossMonetaryNaira)} gross`} />
-            <Stat label="Ready to withdraw" value={naira(m.withdrawableBalanceNaira)} hint={`${naira(m.pendingEarningsNaira)} clearing (${m.earningsHoldDays}-day hold)`} />
-            <Stat label="Paid out" value={naira(m.totalWithdrawnNaira)} />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+            <Stat label="Paid reads" value={m.totalReads.toLocaleString('en-NG')} hint={`${m.totalCreditsConsumed.toLocaleString('en-NG')} credits spent on your work`} />
+            <Stat label="Your 80% share" value={naira(m.creatorShareNaira)} hint={`of ${naira(m.grossMonetaryNaira)} gross`} />
+            <Stat label="Ready to withdraw" value={naira(m.withdrawableBalanceNaira)} hint={`${naira(m.pendingEarningsNaira)} clearing (${m.earningsHoldDays}-day hold)`} accent />
+            <Stat label="Paid out to you" value={naira(m.totalWithdrawnNaira)} />
           </div>
-          <Card className="p-4 sm:p-5">
+
+          <div className="grid lg:grid-cols-[minmax(0,1fr)_340px] gap-5 mb-12">
+            <EarningsChart earnings={data.earningsHistory} />
+            <PayoutCard m={m} onRequest={goToPayouts} />
+          </div>
+
+          <div ref={tabsRef} className="scroll-mt-24">
             <Tabs<Tab>
               value={tab}
               onChange={setTab}
               tabs={[
-                { id: 'stories', label: `Stories (${data.articles.length})` },
+                { id: 'stories', label: 'Stories', count: data.articles.length },
+                { id: 'audience', label: 'Audience' },
                 { id: 'earnings', label: 'Earnings' },
                 { id: 'payouts', label: 'Payouts' },
               ]}
             />
-            {tab === 'stories' &&
-              (data.articles.length === 0 ? (
-                <EmptyState title="You haven’t written anything yet" action={<Link to="/studio/articles/new" className="font-semibold underline text-sm">Write your first story</Link>} />
-              ) : (
+          </div>
+
+          {tab === 'stories' &&
+            (data.articles.length === 0 ? (
+              <EmptyState
+                title="You haven't written anything yet"
+                action={
+                  <Link to="/studio/articles/new" className={buttonClass('primary')}>
+                    Write your first story
+                  </Link>
+                }
+              >
+                Write a short free preview and the full piece. Our editors review every story before it goes live, usually within two working days.
+              </EmptyState>
+            ) : (
+              <Card className="px-2 sm:px-3 py-1">
                 <Table>
                   <thead>
                     <tr>
                       <th>Story</th>
                       <th>Status</th>
-                      <th>Reads</th>
-                      <th>Your share</th>
+                      <th className="text-right">Reads</th>
+                      <th className="text-right">Your share</th>
                       <th>Updated</th>
-                      <th className="text-right">Actions</th>
+                      <th className="text-right">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {data.articles.map((a) => (
                       <tr key={a.id}>
-                        <td className="max-w-xs">
-                          {a.status === 'published' ? (
-                            <Link to={`/articles/${a.slug}`} className="font-semibold hover:underline">{a.title}</Link>
-                          ) : (
-                            <span className="font-semibold">{a.title}</span>
+                        <td className="min-w-[260px] max-w-md">
+                          <CategoryLabel category={a.category} />
+                          <div className="mt-1">
+                            {a.status === 'published' ? (
+                              <Link to={`/articles/${a.slug}`} className="font-serif text-[17px] leading-snug text-ink hover:underline decoration-brass underline-offset-4">
+                                {a.title}
+                              </Link>
+                            ) : (
+                              <span className="font-serif text-[17px] leading-snug text-ink">{a.title}</span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs text-ink-3">
+                            {a.accessType === 'free' ? 'Free to read' : `${a.creditCost} credits to unlock`}
+                            {a.contentType !== 'article' && ` · ${a.contentType}`}
+                          </div>
+                          {a.status === 'rejected' && a.reviewNote && (
+                            <div className="mt-2 rounded-md bg-caution-soft px-2.5 py-1.5 text-xs text-ink-2">
+                              <span className="font-semibold text-caution">Editor's note:</span> {a.reviewNote}
+                            </div>
                           )}
-                          <div className="text-xs text-[#6B7280] dark:text-[#94A3B8]">{a.category} · {a.creditCost} credits</div>
-                          {a.status === 'rejected' && a.reviewNote && <div className="mt-1 text-xs text-[#92400E] dark:text-[#FCD34D]">Editor: {a.reviewNote}</div>}
+                          {a.status === 'taken_down' && (
+                            <div className="mt-2 rounded-md bg-negative-soft px-2.5 py-1.5 text-xs text-ink-2">
+                              <span className="font-semibold text-negative">Taken down:</span> {a.takedownReason ?? 'It broke the content rules.'}
+                            </div>
+                          )}
+                          {(a.status === 'rejected' || a.status === 'taken_down') &&
+                            (appeals.some((x) => x.targetId === a.id && x.status === 'open') ? (
+                              <div className="mt-1.5 text-xs text-ink-3">Appeal sent. A different editor will look at it.</div>
+                            ) : (
+                              <button type="button" onClick={() => setAppealFor(a)} className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-brass-ink hover:underline cursor-pointer">
+                                <Scale className="w-3.5 h-3.5" /> Appeal this decision
+                              </button>
+                            ))}
                         </td>
-                        <td><Badge tone={statusTone(a.status)}>{ARTICLE_STATUS_LABEL[a.status]}</Badge></td>
-                        <td className="font-mono">{a.readsCount}</td>
-                        <td className="font-mono">{naira(a.creatorShareNaira)}</td>
-                        <td className="text-xs whitespace-nowrap">{dateTime(a.updatedAt)}</td>
                         <td>
-                          <div className="flex justify-end gap-1">
-                            {a.status !== 'archived' && (
-                              <Link to={`/studio/articles/${a.id}/edit`} title="Edit" aria-label={`Edit ${a.title}`} className="p-1.5 rounded hover:bg-[#F1ECE1] dark:hover:bg-[#13223D]">
+                          <Badge tone={statusTone(a.status)} dot>
+                            {ARTICLE_STATUS_LABEL[a.status]}
+                          </Badge>
+                        </td>
+                        <td className="text-right font-mono tabular-nums">{a.readsCount}</td>
+                        <td className="text-right font-mono tabular-nums">{naira(a.creatorShareNaira)}</td>
+                        <td className="text-ink-3 whitespace-nowrap">{dateTime(a.updatedAt)}</td>
+                        <td>
+                          <div className="flex justify-end gap-0.5">
+                            {a.status === 'published' && (
+                              <Link
+                                to={`/ads/new?kind=promotion&article=${a.id}`}
+                                title="Promote"
+                                aria-label={`Promote ${a.title}`}
+                                className="inline-flex items-center justify-center w-9 h-9 rounded-md text-ink-2 hover:text-brass-ink hover:bg-surface-2"
+                              >
+                                <Megaphone className="w-4 h-4" />
+                              </Link>
+                            )}
+                            {a.status !== 'archived' && a.status !== 'taken_down' && (
+                              <Link
+                                to={`/studio/articles/${a.id}/edit`}
+                                title="Edit"
+                                aria-label={`Edit ${a.title}`}
+                                className="inline-flex items-center justify-center w-9 h-9 rounded-md text-ink-2 hover:text-ink hover:bg-surface-2"
+                              >
                                 <Pencil className="w-4 h-4" />
                               </Link>
                             )}
                             {a.status === 'archived' ? (
-                              <button type="button" title="Restore" aria-label={`Restore ${a.title}`} className="p-1.5 rounded hover:bg-[#F1ECE1] dark:hover:bg-[#13223D] cursor-pointer" onClick={() => act(() => api.restoreArticle(a.id), 'Story restored.')}>
+                              <IconButton label={`Restore ${a.title}`} onClick={() => act(() => api.restoreArticle(a.id), 'Story restored.')}>
                                 <ArchiveRestore className="w-4 h-4" />
-                              </button>
+                              </IconButton>
                             ) : (
-                              <button
-                                type="button"
-                                title="Archive"
-                                aria-label={`Archive ${a.title}`}
-                                className="p-1.5 rounded hover:bg-[#F1ECE1] dark:hover:bg-[#13223D] cursor-pointer"
+                              <IconButton
+                                label={`Archive ${a.title}`}
                                 onClick={() => window.confirm('Archive this story? It leaves the catalog, but readers who paid keep access.') && act(() => api.archiveArticle(a.id), 'Story archived.')}
                               >
                                 <Archive className="w-4 h-4" />
-                              </button>
+                              </IconButton>
                             )}
                             {a.readsCount === 0 && (
-                              <button
-                                type="button"
-                                title="Delete"
-                                aria-label={`Delete ${a.title}`}
-                                className="p-1.5 rounded text-[#B91C1C] hover:bg-[#FEF2F2] dark:hover:bg-[#2C1015] cursor-pointer"
+                              <IconButton
+                                label={`Delete ${a.title}`}
+                                className="text-negative hover:text-negative hover:bg-negative-soft"
                                 onClick={() => window.confirm('Delete this story for good?') && act(() => api.deleteArticle(a.id), 'Story deleted.')}
                               >
                                 <Trash2 className="w-4 h-4" />
-                              </button>
+                              </IconButton>
                             )}
                           </div>
                         </td>
@@ -138,30 +269,37 @@ export function StudioPage() {
                     ))}
                   </tbody>
                 </Table>
-              ))}
-            {tab === 'earnings' &&
-              (data.earningsHistory.length === 0 ? (
-                <EmptyState title="No paid reads yet">Each time a reader unlocks one of your stories, 80% of the price appears here.</EmptyState>
-              ) : (
+              </Card>
+            ))}
+
+          {tab === 'stories' && appeals.length > 0 && <AppealList appeals={appeals} />}
+
+          {tab === 'audience' && <Audience data={data} />}
+
+          {tab === 'earnings' &&
+            (data.earningsHistory.length === 0 ? (
+              <EmptyState title="No paid reads yet">Each time a reader unlocks one of your stories, 80% of the price appears here.</EmptyState>
+            ) : (
+              <Card className="px-2 sm:px-3 py-1">
                 <Table>
                   <thead>
                     <tr>
                       <th>When</th>
                       <th>Story</th>
-                      <th>Gross</th>
-                      <th>Your 80%</th>
+                      <th className="text-right">Reader paid</th>
+                      <th className="text-right">Your 80%</th>
                       <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {data.earningsHistory.map((e) => (
                       <tr key={e.id}>
-                        <td className="text-xs whitespace-nowrap">{dateTime(e.createdAt)}</td>
-                        <td>{e.articleTitle}</td>
-                        <td className="font-mono">{naira(e.grossNaira)}</td>
-                        <td className="font-mono">{naira(e.creatorShareNaira)}</td>
+                        <td className="text-ink-3 whitespace-nowrap">{dateTime(e.createdAt)}</td>
+                        <td className="text-ink">{e.articleTitle}</td>
+                        <td className="text-right font-mono tabular-nums text-ink-2">{naira(e.grossNaira)}</td>
+                        <td className="text-right font-mono tabular-nums text-ink">{naira(e.creatorShareNaira)}</td>
                         <td>
-                          <Badge tone={e.status === 'pending' ? 'amber' : statusTone(e.status)}>
+                          <Badge tone={e.status === 'pending' ? 'amber' : statusTone(e.status)} dot>
                             {e.status === 'pending' ? 'Clearing' : e.status === 'reversed' ? 'Refunded' : 'Available'}
                           </Badge>
                         </td>
@@ -169,14 +307,264 @@ export function StudioPage() {
                     ))}
                   </tbody>
                 </Table>
-              ))}
-            {tab === 'payouts' && <Payouts data={data} onRequested={async (msg) => { setNotice(msg); await load(); }} />}
-          </Card>
+              </Card>
+            ))}
+
+          {tab === 'payouts' && (
+            <Payouts
+              data={data}
+              onRequested={async (msg) => {
+                setNotice(msg);
+                await load();
+              }}
+            />
+          )}
         </>
       )}
+      <AppealModal
+        article={appealFor}
+        onClose={() => setAppealFor(null)}
+        onSent={async (msg) => {
+          setAppealFor(null);
+          setNotice(msg);
+          await load();
+        }}
+      />
     </Page>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Audience: views, qualified reads, video, shares and followers.      */
+/* ------------------------------------------------------------------ */
+
+function Audience({ data }: { data: CreatorDashboardData }) {
+  const m = data.metrics;
+  const points = data.dailyAudience.map((d) => ({
+    label: new Date(d.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }),
+    value: d.views,
+    detail: `${plural(d.qualifiedReads, 'qualified read')} · ${plural(d.unlocks, 'unlock')}`,
+  }));
+  const views30 = data.dailyAudience.reduce((s, d) => s + d.views, 0);
+  const rows = data.articles.filter((a) => a.status === 'published' || a.views > 0);
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Stat label="Views" value={m.totalViews.toLocaleString('en-NG')} hint="Story pages opened, one per reader per day" />
+        <Stat label="Qualified reads" value={m.totalQualifiedReads.toLocaleString('en-NG')} hint="30 seconds and half the page read" />
+        <Stat label="Followers" value={m.followers.toLocaleString('en-NG')} hint={`${m.profileVisits.toLocaleString('en-NG')} profile visits`} />
+        <Stat label="Video views" value={m.totalVideoViews.toLocaleString('en-NG')} hint={m.totalWatchSeconds ? `${formatDuration(m.totalWatchSeconds)} watched` : 'Watched for 10 seconds or more'} />
+      </div>
+      <Card className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+          <div>
+            <h2 className="font-sans text-[15px] font-semibold text-ink">Views, last 30 days</h2>
+            <p className="mt-0.5 text-[13px] text-ink-3">Automated traffic and your own visits are not counted.</p>
+          </div>
+          <div className="text-right">
+            <div className="text-[26px] leading-none font-semibold tracking-tight text-ink">{views30.toLocaleString('en-NG')}</div>
+            <div className="mt-1 text-xs text-ink-3">{plural(m.totalShares, 'share')} in total</div>
+          </div>
+        </div>
+        <DailyBars points={points} format={(v) => v.toLocaleString('en-NG')} lastLabel="Today" ariaLabel={`Story views over the last 30 days: ${views30} in total. The table below has the figures per story.`} />
+      </Card>
+      {rows.length > 0 && (
+        <Card className="px-2 sm:px-3 py-1">
+          <Table>
+            <thead>
+              <tr>
+                <th>Story</th>
+                <th className="text-right">Views</th>
+                <th className="text-right">Qualified</th>
+                <th className="text-right">Unlocks</th>
+                <th className="text-right">Video</th>
+                <th className="text-right">Shares</th>
+                <th className="text-right">Comments</th>
+                <th className="text-right">Rating</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((a) => (
+                <tr key={a.id}>
+                  <td className="min-w-[220px] max-w-sm text-ink">{a.title}</td>
+                  <td className="text-right font-mono tabular-nums">{a.views}</td>
+                  <td className="text-right font-mono tabular-nums">{a.qualifiedReads}</td>
+                  <td className="text-right font-mono tabular-nums">{a.accessType === 'free' ? '—' : a.readsCount}</td>
+                  <td className="text-right font-mono tabular-nums">{a.contentType === 'video' ? `${a.videoViews} · ${formatDuration(a.watchSeconds) || '0:00'}` : '—'}</td>
+                  <td className="text-right font-mono tabular-nums">{a.shares}</td>
+                  <td className="text-right font-mono tabular-nums">{a.comments}</td>
+                  <td className="text-right font-mono tabular-nums whitespace-nowrap">{a.ratingAverage ? `${a.ratingAverage.toFixed(1)} ★ (${a.ratingCount})` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function AppealList({ appeals }: { appeals: AppealRecord[] }) {
+  return (
+    <section className="mt-8">
+      <h2 className="font-sans text-[15px] font-semibold text-ink mb-3">Your appeals</h2>
+      <ul className="space-y-2">
+        {appeals.map((a) => (
+          <li key={a.id} className="rounded-lg border border-line bg-surface px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={statusTone(a.status)} dot>
+                {a.status === 'open' ? 'Being reviewed' : a.status === 'overturned' ? 'Decision reversed' : 'Decision kept'}
+              </Badge>
+              <span className="text-ink">{a.targetTitle ?? 'Story'}</span>
+              <span className="text-xs text-ink-3">· {dateTime(a.createdAt)}</span>
+            </div>
+            {a.adminNote && <p className="mt-1.5 text-ink-2">Editor's reply: {a.adminNote}</p>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function AppealModal({ article, onClose, onSent }: { article: CreatorArticleRow | null; onClose: () => void; onSent: (msg: string) => Promise<void> }) {
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setMessage('');
+    setError(null);
+  }, [article]);
+  const send = async () => {
+    if (!article) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.appeal({ targetType: 'article', targetId: article.id, message });
+      await onSent(r.message);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={Boolean(article)} onClose={onClose} title="Appeal this decision">
+      <p className="text-sm text-ink-2">
+        A different editor reviews <strong className="text-ink">{article?.title}</strong> and the reason you give.
+      </p>
+      <Textarea className="mt-4" rows={5} value={message} maxLength={4000} onChange={(e) => setMessage(e.target.value)} placeholder="What should the editor know? For example, where your facts come from, or that you hold the rights to the images." aria-label="Your appeal" />
+      {error && (
+        <Alert tone="error" className="mt-3">
+          {error}
+        </Alert>
+      )}
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button onClick={send} loading={busy} disabled={message.trim().length < 20}>
+          Send appeal
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Earnings over the last 30 days: one series, so no legend; the       */
+/* Earnings tab is the table view of the same numbers.                 */
+/* ------------------------------------------------------------------ */
+
+const DAYS = 30;
+const lagosKey = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
+
+function EarningsChart({ earnings }: { earnings: CreatorDashboardData['earningsHistory'] }) {
+  const { points, total, reads } = useMemo(() => {
+    const byDay = new Map<string, { amount: number; reads: number }>();
+    for (const e of earnings) {
+      if (e.status === 'reversed') continue;
+      const k = lagosKey(new Date(e.createdAt));
+      const cur = byDay.get(k) ?? { amount: 0, reads: 0 };
+      cur.amount += e.creatorShareNaira;
+      cur.reads += 1;
+      byDay.set(k, cur);
+    }
+    const now = Date.now();
+    const days = Array.from({ length: DAYS }, (_, i) => {
+      const d = new Date(now - (DAYS - 1 - i) * 86_400_000);
+      return { d, ...(byDay.get(lagosKey(d)) ?? { amount: 0, reads: 0 }) };
+    });
+    return {
+      points: days.map(({ d, amount, reads }) => ({
+        label: d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' }),
+        value: amount,
+        detail: plural(reads, 'paid read'),
+      })),
+      total: days.reduce((s, d) => s + d.amount, 0),
+      reads: days.reduce((s, d) => s + d.reads, 0),
+    };
+  }, [earnings]);
+
+  return (
+    <Card className="p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+        <div>
+          <h2 className="font-sans text-[15px] font-semibold text-ink">Your earnings, last 30 days</h2>
+          <p className="mt-0.5 text-[13px] text-ink-3">Your 80% share by day, Lagos time. Refunded reads are left out.</p>
+        </div>
+        <div className="text-right">
+          <div className="text-[26px] leading-none font-semibold tracking-tight text-ink">{naira(total)}</div>
+          <div className="mt-1 text-xs text-ink-3">from {plural(reads, 'paid read')}</div>
+        </div>
+      </div>
+      <DailyBars
+        points={points}
+        format={naira}
+        lastLabel="Today"
+        ariaLabel={`Earnings over the last 30 days: ${naira(total)} from ${plural(reads, 'paid read')}. Details are in the Earnings tab.`}
+      />
+    </Card>
+  );
+}
+
+function PayoutCard({ m, onRequest }: { m: CreatorDashboardData['metrics']; onRequest: () => void }) {
+  const ready = m.withdrawableBalanceNaira >= m.minWithdrawalNaira;
+  const pct = Math.min(100, (m.withdrawableBalanceNaira / Math.max(1, m.minWithdrawalNaira)) * 100);
+  return (
+    <section aria-label="Next payout" className="relative overflow-hidden rounded-xl bg-midnight text-paper grain p-6 flex flex-col">
+      <div className="absolute inset-0 bg-chart-grid" aria-hidden="true" />
+      <SpotPayout className="absolute right-5 top-5 w-24 text-white/35" />
+      <div className="relative">
+        <div className="eyebrow text-gold">Next payout</div>
+        <div className="mt-1 text-[15px] text-paper">{m.isWithdrawalDay ? 'Today is payout day' : m.nextThursdayLabel}</div>
+
+        <div className="mt-6 text-[12.5px] text-mist">Ready to withdraw</div>
+        <div className="mt-1 text-[34px] leading-none font-semibold tracking-tight">{naira(m.withdrawableBalanceNaira)}</div>
+
+        {!ready && (
+          <div className="mt-5">
+            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+              <div className="h-full rounded-full bg-gold" style={{ width: `${pct}%` }} />
+            </div>
+            <p className="mt-2 text-xs text-mist">
+              {naira(Math.max(0, m.minWithdrawalNaira - m.withdrawableBalanceNaira))} more to reach the {naira(m.minWithdrawalNaira)} minimum.
+            </p>
+          </div>
+        )}
+        <p className="mt-4 text-xs leading-relaxed text-mist">
+          Paid every {m.withdrawalDay} by bank transfer. {naira(m.pendingEarningsNaira)} is still clearing; new earnings clear after {m.earningsHoldDays} days.
+        </p>
+      </div>
+      <div className="relative mt-auto pt-6">
+        <Button variant={ready ? 'gold' : 'outlineLight'} className="w-full" onClick={onRequest}>
+          {ready ? 'Request a payout' : 'See payout details'} <ArrowRight className="w-4 h-4" />
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 
 function Payouts({ data, onRequested }: { data: CreatorDashboardData; onRequested: (msg: string) => Promise<void> }) {
   const { user } = useSession();
@@ -245,93 +633,120 @@ function Payouts({ data, onRequested }: { data: CreatorDashboardData; onRequeste
   const canRequest = m.withdrawableBalanceNaira >= m.minWithdrawalNaira;
 
   return (
-    <div className="grid lg:grid-cols-[360px_1fr] gap-6 items-start">
-      <form onSubmit={submit} className="space-y-4">
-        <Alert tone="info">
-          Payouts go out on <strong>{m.withdrawalDay}s</strong> (Lagos time). {m.isWithdrawalDay ? 'Today is payout day.' : `Requests made now are paid on ${m.nextThursdayLabel}.`} Minimum{' '}
-          {naira(m.minWithdrawalNaira)}. New earnings clear after {m.earningsHoldDays} days.
-        </Alert>
-        {user && !user.emailVerified && <Alert tone="warning">Confirm your email address before requesting a payout.</Alert>}
-        <Field label="Amount (₦)" hint={`Available: ${naira(m.withdrawableBalanceNaira)}`}>
-          {(id) => <Input id={id} type="number" min={m.minWithdrawalNaira} max={m.withdrawableBalanceNaira} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />}
-        </Field>
-        {banks === null ? (
-          <Spinner label="Loading banks…" />
-        ) : banks.length > 0 ? (
-          <Field label="Bank">
+    <div className="grid lg:grid-cols-[380px_minmax(0,1fr)] gap-6 items-start">
+      <Card className="p-5 sm:p-6">
+        <h3 className="font-sans text-[15px] font-semibold text-ink">Request a payout</h3>
+        <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+          Payouts go out on <strong className="text-ink-2">{m.withdrawalDay}s</strong> (Lagos time).{' '}
+          {m.isWithdrawalDay ? 'Today is payout day.' : `Requests made now are paid on ${m.nextThursdayLabel}.`} Minimum {naira(m.minWithdrawalNaira)}. New earnings clear after{' '}
+          {m.earningsHoldDays} days.
+        </p>
+        <form onSubmit={submit} className="mt-5 space-y-4">
+          {user && !user.emailVerified && <Alert tone="warning">Confirm your email address before requesting a payout.</Alert>}
+          <Field label="Amount (₦)" hint={`Available: ${naira(m.withdrawableBalanceNaira)}`}>
             {(id) => (
-              <Select id={id} value={bankCode} onChange={(e) => setBankCode(e.target.value)} required>
-                <option value="">Choose your bank</option>
-                {banks.map((b) => (
-                  <option key={b.code} value={b.code}>{b.name}</option>
-                ))}
-              </Select>
+              <Input id={id} type="number" min={m.minWithdrawalNaira} max={m.withdrawableBalanceNaira} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="font-mono" />
             )}
           </Field>
-        ) : (
-          <Field label="Bank name">{(id) => <Input id={id} value={bankName} onChange={(e) => setBankName(e.target.value)} required />}</Field>
-        )}
-        <Field label="Account number (NUBAN)">
-          {(id) => <Input id={id} inputMode="numeric" maxLength={10} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))} required />}
-        </Field>
-        {verifyAvailable ? (
-          <div className="text-sm">
-            {resolving ? (
-              <span className="text-[#6B7280]">Checking account name…</span>
-            ) : accountName ? (
-              <span>Account name: <strong>{accountName}</strong></span>
-            ) : resolveError ? (
-              <span className="text-[#B91C1C] dark:text-[#FCA5A5]">{resolveError}</span>
-            ) : (
-              <span className="text-[#6B7280] dark:text-[#94A3B8]">We confirm the account name with your bank.</span>
+          {banks === null ? (
+            <Spinner label="Loading banks…" />
+          ) : banks.length > 0 ? (
+            <Field label="Bank">
+              {(id) => (
+                <Select id={id} value={bankCode} onChange={(e) => setBankCode(e.target.value)} required>
+                  <option value="">Choose your bank</option>
+                  {banks.map((b) => (
+                    <option key={b.code} value={b.code}>
+                      {b.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          ) : (
+            <Field label="Bank name">{(id) => <Input id={id} value={bankName} onChange={(e) => setBankName(e.target.value)} required />}</Field>
+          )}
+          <Field label="Account number (NUBAN)">
+            {(id) => (
+              <Input
+                id={id}
+                inputMode="numeric"
+                maxLength={10}
+                value={accountNumber}
+                onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))}
+                required
+                className="font-mono tracking-wider"
+                placeholder="0123456789"
+              />
             )}
-          </div>
-        ) : (
-          <Field label="Account name">{(id) => <Input id={id} value={accountName} onChange={(e) => setAccountName(e.target.value)} required />}</Field>
-        )}
-        {error && <Alert tone="error">{error}</Alert>}
-        <Button type="submit" loading={busy} disabled={!canRequest || !user?.emailVerified || (verifyAvailable && !accountName)} className="w-full">
-          Request payout
-        </Button>
-        {!canRequest && <p className="text-xs text-[#6B7280] dark:text-[#94A3B8]">You can request a payout once {naira(m.minWithdrawalNaira)} has cleared.</p>}
-      </form>
+          </Field>
+          {verifyAvailable ? (
+            <div className="rounded-md bg-surface-2/60 px-3 py-2.5 text-sm">
+              {resolving ? (
+                <span className="text-ink-3">Checking the account name…</span>
+              ) : accountName ? (
+                <span className="inline-flex items-center gap-2 text-ink">
+                  <BadgeCheck className="w-4 h-4 text-positive" aria-hidden="true" /> {accountName}
+                </span>
+              ) : resolveError ? (
+                <span className="text-negative">{resolveError}</span>
+              ) : (
+                <span className="text-ink-3">We confirm the account name with your bank.</span>
+              )}
+            </div>
+          ) : (
+            <Field label="Account name">{(id) => <Input id={id} value={accountName} onChange={(e) => setAccountName(e.target.value)} required />}</Field>
+          )}
+          {error && <Alert tone="error">{error}</Alert>}
+          <Button type="submit" size="lg" loading={busy} disabled={!canRequest || !user?.emailVerified || (verifyAvailable && !accountName)} className="w-full">
+            Request payout
+          </Button>
+          {!canRequest && <p className="text-xs text-ink-3">You can request a payout once {naira(m.minWithdrawalNaira)} has cleared.</p>}
+        </form>
+      </Card>
 
       <div>
-        <h3 className="text-sm font-bold mb-2">Payout history</h3>
+        <h3 className="font-sans text-[15px] font-semibold text-ink mb-3">Payout history</h3>
         {data.withdrawals.length === 0 ? (
-          <EmptyState title="No payouts yet" />
+          <Card>
+            <EmptyState title="No payouts yet">Your requests and their progress will show here, from requested to paid.</EmptyState>
+          </Card>
         ) : (
-          <Table>
-            <thead>
-              <tr>
-                <th>Requested</th>
-                <th>Amount</th>
-                <th>Account</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.withdrawals.map((w) => (
-                <tr key={w.id}>
-                  <td className="text-xs whitespace-nowrap">
-                    {dateTime(w.requestedAt)}
-                    <div className="font-mono text-[10px] text-[#9CA3AF]">{w.withdrawalRef}</div>
-                  </td>
-                  <td className="font-mono">{naira(w.amountNaira)}</td>
-                  <td className="text-xs">
-                    {w.bankName} ••••{w.accountNumber.slice(-4)}
-                    <div>{w.accountName}</div>
-                  </td>
-                  <td>
-                    <Badge tone={statusTone(w.status)}>{WITHDRAWAL_STATUS_LABEL[w.status]}</Badge>
-                    {(w.failureReason || (w.status === 'rejected' && w.adminNote)) && (
-                      <div className="mt-1 text-xs text-[#6B7280] dark:text-[#94A3B8]">{w.failureReason ?? w.adminNote}</div>
-                    )}
-                  </td>
+          <Card className="px-2 sm:px-3 py-1">
+            <Table>
+              <thead>
+                <tr>
+                  <th>Requested</th>
+                  <th className="text-right">Amount</th>
+                  <th>Account</th>
+                  <th>Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </Table>
+              </thead>
+              <tbody>
+                {data.withdrawals.map((w) => (
+                  <tr key={w.id}>
+                    <td className="whitespace-nowrap">
+                      <div className="text-ink-2">{dateTime(w.requestedAt)}</div>
+                      <div className="font-mono text-[10.5px] text-ink-4">{w.withdrawalRef}</div>
+                    </td>
+                    <td className="text-right font-mono tabular-nums text-ink">{naira(w.amountNaira)}</td>
+                    <td>
+                      <div className="text-ink">
+                        {w.bankName} <span className="font-mono text-ink-3">••••{w.accountNumber.slice(-4)}</span>
+                      </div>
+                      <div className="text-xs text-ink-3">{w.accountName}</div>
+                    </td>
+                    <td>
+                      <Badge tone={statusTone(w.status)} dot>
+                        {WITHDRAWAL_STATUS_LABEL[w.status]}
+                      </Badge>
+                      {(w.failureReason || (w.status === 'rejected' && w.adminNote)) && <div className="mt-1.5 text-xs text-ink-3 max-w-[240px]">{w.failureReason ?? w.adminNote}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
         )}
       </div>
     </div>

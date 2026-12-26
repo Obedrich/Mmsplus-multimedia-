@@ -10,12 +10,12 @@ export interface AppConfig {
   appUrl: string;
   sessionSecret: string;
   databaseUrl: string | null;
-  /** Demo persona logins (no password). Never enable on the live site. */
-  demoLoginEnabled: boolean;
   paystackSecretKey: string | null;
   resendApiKey: string | null;
   emailFrom: string;
   blobToken: string | null;
+  /** Read-write token for a private Blob store, used for premium video and documents. */
+  blobPrivateToken: string | null;
   cronSecret: string | null;
   /** Salt for hashing IP addresses before storing them. */
   ipHashSalt: string;
@@ -50,22 +50,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('SESSION_SECRET must be set to at least 32 characters in deployed environments.');
   }
 
-  const demoLoginEnabled = readFlag(env.ENABLE_DEMO_LOGIN);
-  if (demoLoginEnabled && env.VERCEL_ENV === 'production') {
-    throw new Error('ENABLE_DEMO_LOGIN must not be turned on in the production environment.');
-  }
-
   return {
     isProduction,
     appUrl,
     // Local development falls back to a fixed secret so sessions survive restarts.
     sessionSecret: sessionSecret ?? 'local-development-session-secret-not-for-production',
     databaseUrl: clean(env.DATABASE_URL) ?? clean(env.POSTGRES_URL),
-    demoLoginEnabled,
     paystackSecretKey: clean(env.PAYSTACK_SECRET_KEY),
     resendApiKey: clean(env.RESEND_API_KEY),
     emailFrom: clean(env.EMAIL_FROM) ?? 'MMS PLUS <no-reply@mmsplus.online>',
     blobToken: clean(env.BLOB_READ_WRITE_TOKEN),
+    blobPrivateToken: clean(env.BLOB_PRIVATE_READ_WRITE_TOKEN),
     cronSecret: clean(env.CRON_SECRET),
     ipHashSalt: clean(env.IP_HASH_SALT) ?? sessionSecret ?? 'local-ip-salt',
   };

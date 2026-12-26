@@ -31,6 +31,25 @@ export const ARTICLE_STATUS_LABEL: Record<string, string> = {
   published: 'Published',
   rejected: 'Changes requested',
   archived: 'Archived',
+  taken_down: 'Taken down',
+};
+
+export const CAMPAIGN_STATUS_LABEL: Record<string, string> = {
+  draft: 'Draft',
+  awaiting_payment: 'Awaiting payment',
+  under_review: 'In review',
+  scheduled: 'Scheduled',
+  active: 'Running',
+  paused: 'Paused',
+  completed: 'Ended',
+  rejected: 'Not approved',
+  refunded: 'Refunded',
+};
+
+export const TICKET_STATUS_LABEL: Record<string, string> = {
+  open: 'Open',
+  awaiting_reader: 'Waiting for you',
+  resolved: 'Resolved',
 };
 
 export const WITHDRAWAL_STATUS_LABEL: Record<string, string> = {
@@ -41,3 +60,13 @@ export const WITHDRAWAL_STATUS_LABEL: Record<string, string> = {
   rejected: 'Rejected',
   failed: 'Transfer failed',
 };
+
+/** "Saturday, 26 December 2026" in Lagos time. */
+export const longDate = (d: Date = new Date()) =>
+  d.toLocaleDateString('en-GB', { timeZone: PLATFORM_TIME_ZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+/** Good morning / afternoon / evening, by the clock in Lagos. */
+export function greeting(d: Date = new Date()): string {
+  const hour = Number(d.toLocaleString('en-GB', { timeZone: PLATFORM_TIME_ZONE, hour: 'numeric', hour12: false }));
+  return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+}

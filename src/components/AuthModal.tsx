@@ -1,22 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { BookOpen, Building2, Gift, PenTool } from 'lucide-react';
+import { BookOpen, Building2, Check, PenTool } from 'lucide-react';
+import { BrandLogo, BrandMark } from './brand/Logo.tsx';
 import { api } from '../lib/api.ts';
+import { naira } from '../lib/format.ts';
 import { useSession } from '../lib/session.tsx';
 import { Alert, Button, errorMessage, Field, Input, Modal } from './ui.tsx';
 
 const ROLES = [
-  { id: 'reader', label: 'Reader', icon: BookOpen, blurb: 'Buy credits, unlock stories' },
-  { id: 'creator', label: 'Creator', icon: PenTool, blurb: 'Write and earn 80% of reads' },
-  { id: 'publisher', label: 'Publisher', icon: Building2, blurb: 'Publish as an organisation' },
+  { id: 'reader', label: 'Reader', icon: BookOpen, blurb: 'Unlock stories' },
+  { id: 'creator', label: 'Creator', icon: PenTool, blurb: 'Write and earn' },
+  { id: 'publisher', label: 'Publisher', icon: Building2, blurb: 'As an organisation' },
 ] as const;
-
-const DEMO_PERSONAS = [
-  { id: 'usr-reader-active', label: 'Reader with credits' },
-  { id: 'usr-reader-zero', label: 'Reader, no credits' },
-  { id: 'usr-creator-chidi', label: 'Creator' },
-  { id: 'usr-publisher-lagos', label: 'Publisher' },
-];
 
 export function AuthModal() {
   const { auth, closeAuth, applySession, settings, pendingInvite } = useSession();
@@ -26,6 +21,8 @@ export function AuthModal() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [referralCode, setReferralCode] = useState('');
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [productNews, setProductNews] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,9 +40,7 @@ export function AuthModal() {
     setError(null);
     try {
       const session =
-        mode === 'login'
-          ? await api.login(email, password)
-          : await api.register({ name, email, password, role, referralCode: referralCode || undefined });
+        mode === 'login' ? await api.login(email, password) : await api.register({ name, email, password, role, referralCode: referralCode || undefined, acceptTerms, productNews });
       applySession(session);
       if (mode === 'register') window.sessionStorage.removeItem('mms_ref');
       setPassword('');
@@ -57,121 +52,175 @@ export function AuthModal() {
     }
   };
 
-  const demo = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      applySession(await api.demoLogin(id));
-      closeAuth();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const writer = mode === 'register' && role !== 'reader';
+  const minCredits = settings ? Math.min(...Object.values(settings.categoryCredits)) : null;
+  const pitch =
+    mode === 'login'
+      ? {
+          title: 'Welcome back.',
+          body: 'Your library, wallet and saved stories are where you left them.',
+          points: ['Stories you unlocked stay in your library', 'Top up in seconds by card, transfer or USSD', 'Pick up any discussion you joined'],
+        }
+      : writer
+        ? {
+            title: 'Your expertise, paid by the read.',
+            body: 'Publish for people who work in shipping and trade.',
+            points: ['Keep 80% of every paid read', `Payouts every ${settings?.withdrawalDay ?? 'Thursday'} to a Nigerian bank`, 'Editors review every story before it goes live'],
+          }
+        : {
+            title: 'Read what moves the trade.',
+            body: 'Pay only for the stories you need. No subscription.',
+            points: [
+              'A free preview on every story',
+              minCredits && settings ? `Stories from ${naira(minCredits * settings.creditValueNaira)}` : 'Pay per story with prepaid credits',
+              'Your credits never expire',
+            ],
+          };
 
   return (
-    <Modal open={auth.open} onClose={closeAuth} title={mode === 'login' ? 'Sign in to MMS PLUS' : 'Create your account'}>
-      <form onSubmit={submit} className="space-y-4">
-        {mode === 'register' && (
-          <>
-            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Account type">
-              {ROLES.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={role === r.id}
-                  onClick={() => setRole(r.id)}
-                  className={`rounded-lg border p-2.5 text-left cursor-pointer ${
-                    role === r.id
-                      ? 'border-[#D4AF37] bg-[#FEF9EC] dark:bg-[#D4AF37]/15'
-                      : 'border-[#E5E0D5] dark:border-[#1E2E4A] bg-white dark:bg-[#0E192E]'
-                  }`}
-                >
-                  <r.icon className="w-4 h-4 text-[#0B1933] dark:text-[#F5D061]" />
-                  <div className="mt-1 text-xs font-bold">{r.label}</div>
-                  <div className="text-[10px] leading-tight text-[#6B7280] dark:text-[#94A3B8]">{r.blurb}</div>
-                </button>
+    <Modal open={auth.open} onClose={closeAuth} title={mode === 'login' ? 'Sign in to MMS PLUS' : 'Create your MMS PLUS account'} width="max-w-[900px]" bare>
+      <div className="grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+        {/* Brand panel */}
+        <div className="grain relative hidden md:flex flex-col justify-between overflow-hidden bg-midnight text-paper p-9">
+          <div className="absolute inset-0 bg-chart-grid opacity-70 [mask-image:linear-gradient(to_top,black,transparent_85%)]" aria-hidden="true" />
+          <BrandMark className="absolute -right-14 -bottom-12 w-64 h-auto opacity-[0.06]" />
+          <div className="relative">
+            <BrandLogo className="w-[150px] h-auto -ml-1" />
+            <h2 className="mt-9 text-[34px] leading-[1.05] font-normal tracking-[-0.02em] text-balance">{pitch.title}</h2>
+            <p className="mt-3 text-[15px] leading-relaxed text-mist">{pitch.body}</p>
+            <ul className="mt-8 space-y-3">
+              {pitch.points.map((p) => (
+                <li key={p} className="flex gap-3 text-[14px] text-paper/90">
+                  <span className="mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-gold/15 shrink-0">
+                    <Check className="w-3 h-3 text-gold" strokeWidth={3} />
+                  </span>
+                  {p}
+                </li>
               ))}
-            </div>
-            <Field label={role === 'publisher' ? 'Organisation name' : 'Full name'}>
-              {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required minLength={2} />}
-            </Field>
-          </>
-        )}
-        <Field label="Email">
-          {(id) => <Input id={id} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />}
-        </Field>
-        <Field label="Password" hint={mode === 'register' ? 'At least 8 characters.' : undefined}>
-          {(id) => (
-            <Input
-              id={id}
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              required
-              minLength={mode === 'register' ? 8 : 1}
-            />
-          )}
-        </Field>
-        {mode === 'register' && (
-          <Field
-            label="Referral code (optional)"
-            hint={
-              pendingInvite
-                ? `Invited by ${pendingInvite.referrerName}: you get ${pendingInvite.referredWelcomeCredits} welcome credits.`
-                : 'Have a friend’s code? You both get bonus credits.'
-            }
-          >
-            {(id) => <Input id={id} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="MMS-XXXX00" />}
-          </Field>
-        )}
-
-        {error && <Alert tone="error">{error}</Alert>}
-
-        <Button type="submit" className="w-full" loading={busy}>
-          {mode === 'login' ? 'Sign in' : 'Create account'}
-        </Button>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          {mode === 'login' ? (
-            <>
-              <button type="button" className="font-semibold text-[#0F766E] dark:text-[#2DD4BF] cursor-pointer" onClick={() => setMode('register')}>
-                New here? Create an account
-              </button>
-              <Link to="/forgot-password" onClick={closeAuth} className="text-[#6B7280] dark:text-[#94A3B8] underline">
-                Forgot password?
-              </Link>
-            </>
-          ) : (
-            <button type="button" className="font-semibold text-[#0F766E] dark:text-[#2DD4BF] cursor-pointer" onClick={() => setMode('login')}>
-              Already have an account? Sign in
-            </button>
-          )}
-        </div>
-        {mode === 'register' && (
-          <p className="text-[11px] text-[#6B7280] dark:text-[#94A3B8]">
-            We’ll email you a link to confirm your address. Creators must confirm before submitting stories or requesting payouts.
-          </p>
-        )}
-      </form>
-
-      {settings?.demoLoginEnabled && mode === 'login' && (
-        <div className="mt-5 pt-4 border-t border-dashed border-[#D6CEBE] dark:border-[#24365A]">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9A6B16] dark:text-[#F5D061] mb-2">
-            <Gift className="w-3.5 h-3.5" /> Preview only: demo accounts
+            </ul>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            {DEMO_PERSONAS.map((p) => (
-              <Button key={p.id} variant="secondary" size="sm" disabled={busy} onClick={() => demo(p.id)}>
-                {p.label}
-              </Button>
+          <p className="relative mt-12 text-[12.5px] text-mist/80">Maritime, trade and business intelligence from West Africa.</p>
+        </div>
+
+        {/* Form */}
+        <div className="p-6 sm:p-9">
+          <div className="md:hidden mb-6 flex w-fit rounded-xl bg-midnight px-4 py-3">
+            <BrandLogo className="w-[88px] h-auto" />
+          </div>
+          <div className="inline-flex rounded-lg bg-surface-2 p-1 text-[13px] font-semibold" role="tablist" aria-label="Sign in or create an account">
+            {(['login', 'register'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                onClick={() => {
+                  setMode(m);
+                  setError(null);
+                }}
+                className={`px-4 py-1.5 rounded-md cursor-pointer transition-colors ${mode === m ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}`}
+              >
+                {m === 'login' ? 'Sign in' : 'Create account'}
+              </button>
             ))}
           </div>
+
+          <h2 className="mt-6 text-[28px] leading-tight font-normal">{mode === 'login' ? 'Sign in to MMS PLUS' : 'Create your account'}</h2>
+          <p className="mt-1 text-sm text-ink-3">{mode === 'login' ? 'Use the email you signed up with.' : 'It takes a minute. Choose how you’ll use MMS PLUS.'}</p>
+
+          <form onSubmit={submit} className="mt-6 space-y-4">
+            {mode === 'register' && (
+              <>
+                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Account type">
+                  {ROLES.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={role === r.id}
+                      onClick={() => setRole(r.id)}
+                      className={`relative rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                        role === r.id ? 'border-ink bg-surface ring-1 ring-ink dark:border-brass dark:ring-brass' : 'border-line-2 hover:border-ink-4'
+                      }`}
+                    >
+                      <r.icon className={`w-[18px] h-[18px] ${role === r.id ? 'text-brass-ink' : 'text-ink-3'}`} strokeWidth={1.75} />
+                      <div className="mt-2 text-[13px] font-semibold text-ink">{r.label}</div>
+                      <div className="text-[11.5px] leading-tight text-ink-3">{r.blurb}</div>
+                    </button>
+                  ))}
+                </div>
+                <Field label={role === 'publisher' ? 'Organisation name' : 'Full name'}>
+                  {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required minLength={2} />}
+                </Field>
+              </>
+            )}
+            <Field label="Email address">
+              {(id) => <Input id={id} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required placeholder="you@company.com" />}
+            </Field>
+            <Field label="Password" hint={mode === 'register' ? 'At least 8 characters.' : undefined}>
+              {(id) => (
+                <Input
+                  id={id}
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  required
+                  minLength={mode === 'register' ? 8 : 1}
+                />
+              )}
+            </Field>
+            {mode === 'login' && (
+              <div className="-mt-1 text-right">
+                <Link to="/forgot-password" onClick={closeAuth} className="text-[13px] text-ink-3 hover:text-ink underline underline-offset-2">
+                  Forgot your password?
+                </Link>
+              </div>
+            )}
+            {mode === 'register' && (
+              <Field
+                label="Referral code (optional)"
+                hint={
+                  pendingInvite
+                    ? `Invited by ${pendingInvite.referrerName}: you get ${pendingInvite.referredWelcomeCredits} welcome credits.`
+                    : 'Have a friend’s code? You both get bonus credits.'
+                }
+              >
+                {(id) => <Input id={id} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="MMS-XXXX00" className="font-mono" />}
+              </Field>
+            )}
+
+            {mode === 'register' && (
+              <div className="space-y-2.5">
+                <label className="flex items-start gap-2.5 text-[13px] leading-snug text-ink-2 cursor-pointer">
+                  <input type="checkbox" required checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--brass)] shrink-0" />
+                  <span>
+                    I agree to the{' '}
+                    <a href="/terms" target="_blank" rel="noreferrer" className="underline underline-offset-2 text-ink">Terms of Use</a> and have read the{' '}
+                    <a href="/privacy" target="_blank" rel="noreferrer" className="underline underline-offset-2 text-ink">Privacy Notice</a>.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 text-[13px] leading-snug text-ink-3 cursor-pointer">
+                  <input type="checkbox" checked={productNews} onChange={(e) => setProductNews(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--brass)] shrink-0" />
+                  <span>Email me occasional MMS PLUS news (optional, change any time).</span>
+                </label>
+              </div>
+            )}
+
+            {error && <Alert tone="error">{error}</Alert>}
+
+            <Button type="submit" size="lg" className="w-full" loading={busy}>
+              {mode === 'login' ? 'Sign in' : role === 'reader' ? 'Create reader account' : `Create ${role} account`}
+            </Button>
+
+            {mode === 'register' && (
+              <p className="text-xs leading-relaxed text-ink-3">
+                We’ll email you a link to confirm your address. You need to confirm it before buying credits, submitting stories or requesting payouts.
+              </p>
+            )}
+          </form>
         </div>
-      )}
+      </div>
     </Modal>
   );
 }

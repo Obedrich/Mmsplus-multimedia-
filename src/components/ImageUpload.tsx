@@ -58,7 +58,7 @@ export function ImageUploadButton({
         <ImagePlus className="w-3.5 h-3.5" />
         {label}
       </Button>
-      {error && <span className="text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</span>}
+      {error && <span className="text-xs text-negative">{error}</span>}
     </span>
   );
 }

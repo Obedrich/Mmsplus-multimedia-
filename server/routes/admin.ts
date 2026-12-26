@@ -10,11 +10,15 @@ import type {
   ArticleCategory,
   AuditLogEntry,
   RefundRequestRecord,
+  StaffRole,
   UserRole,
   UserStatus,
 } from '../../src/types/mms.ts';
 import { ARTICLE_CATEGORIES } from '../../src/types/mms.ts';
-import { type AuthedRequest, requireRole } from '../auth.ts';
+import type { AuthedRequest } from '../auth.ts';
+import { adminAreaGuard, hasPermission } from '../services/roles.ts';
+import { notifyMany } from '../services/notify.ts';
+import { publishMedia } from './media.ts';
 import type { AppContext } from '../context.ts';
 import { HttpError, clientIp, hashIp, naira, pagination, parse } from '../http.ts';
 import { audit } from '../services/guards.ts';
@@ -24,11 +28,10 @@ import { getSettings, setSetting, toAdminSettings } from '../services/settings.t
 import { grantPromoCredits, refundUnlock, type PaymentRow } from '../services/wallet.ts';
 import { toPackageDto, type PackageRow } from './public.ts';
 
-const admin = requireRole('admin');
-
 export function createAdminRouter(ctx: AppContext): Router {
   const router = Router();
-  router.use('/admin', admin);
+  // Staff areas are checked by permission: editors moderate, finance handles money, super admins do everything.
+  router.use('/admin', adminAreaGuard);
 
   const log = (req: AuthedRequest, action: string, targetType: string, targetId: string, details?: Record<string, unknown>) =>
     audit(ctx.db, {
@@ -40,7 +43,7 @@ export function createAdminRouter(ctx: AppContext): Router {
       ipHash: hashIp(clientIp(req), ctx.config.ipHashSalt),
     });
 
-  router.get('/admin/overview', async (_req, res) => {
+  router.get('/admin/overview', async (req: AuthedRequest, res) => {
     const settings = await getSettings(ctx.db);
     const credit = (await ctx.db.one<{ purchased: number; promo: number }>(
       `SELECT COALESCE(SUM(CASE WHEN credit_type = 'purchased' AND status = 'completed' THEN credits_added ELSE 0 END), 0)::bigint AS purchased,
@@ -50,8 +53,9 @@ export function createAdminRouter(ctx: AppContext): Router {
     const consumed = (await ctx.db.one<{ n: number }>(
       "SELECT COALESCE(SUM(credits_charged), 0)::bigint AS n FROM article_unlocks WHERE status = 'unlocked'"
     ))!;
-    const walletAgg = (await ctx.db.one<{ unused: number; unused_purchased: number }>(
-      'SELECT COALESCE(SUM(purchased_credits + promo_credits), 0)::bigint AS unused, COALESCE(SUM(purchased_credits), 0)::bigint AS unused_purchased FROM reader_wallets'
+    // Unused purchased credits are a liability at the price readers paid, not today's rate.
+    const walletAgg = (await ctx.db.one<{ unused: number; unused_value: number | string }>(
+      "SELECT COALESCE(SUM(purchased_credits + promo_credits), 0)::bigint AS unused, COALESCE(SUM(purchased_value_kobo), 0)::bigint AS unused_value FROM reader_wallets WHERE user_id NOT IN (SELECT id FROM users WHERE status = 'deleted')"
     ))!;
     const rev = (await ctx.db.one<{ gross: number; platform: number; creator: number }>(
       `SELECT COALESCE(SUM(gross_kobo), 0)::bigint AS gross, COALESCE(SUM(platform_share_kobo), 0)::bigint AS platform,
@@ -81,10 +85,14 @@ export function createAdminRouter(ctx: AppContext): Router {
       referral_code: string;
       purchased_credits: number;
       promo_credits: number;
+      purchased_value_kobo: number | string;
       updated_at: string;
+      staff_roles: StaffRole[];
     }>(
-      `SELECT u.id AS user_id, u.name, u.email, u.role, u.status, u.referral_code, w.purchased_credits, w.promo_credits, w.updated_at
+      `SELECT u.id AS user_id, u.name, u.email, u.role, u.status, u.referral_code, w.purchased_credits, w.promo_credits, w.purchased_value_kobo, w.updated_at,
+              ARRAY(SELECT r.role FROM user_roles r WHERE r.user_id = u.id ORDER BY r.role) AS staff_roles
        FROM users u JOIN reader_wallets w ON w.user_id = u.id
+       WHERE u.status <> 'deleted'
        ORDER BY (w.purchased_credits + w.promo_credits) DESC, u.created_at DESC LIMIT 300`
     );
     const payments = await ctx.db.query<PaymentRow & { user_name: string }>(
@@ -148,6 +156,15 @@ export function createAdminRouter(ctx: AppContext): Router {
        ORDER BY (f.status = 'open') DESC, f.created_at DESC LIMIT 60`
     );
 
+    const opsQueues = (await ctx.db.one<{ reports: number; appeals: number; support: number; campaigns: number; advertisers: number; privacy: number }>(
+      `SELECT (SELECT COUNT(*) FROM content_reports WHERE status = 'open')::int AS reports,
+              (SELECT COUNT(*) FROM appeals WHERE status = 'open')::int AS appeals,
+              (SELECT COUNT(*) FROM support_tickets WHERE status = 'open')::int AS support,
+              (SELECT COUNT(*) FROM campaigns WHERE status = 'under_review')::int AS campaigns,
+              (SELECT COUNT(*) FROM ad_accounts WHERE verification_status = 'pending')::int AS advertisers,
+              (SELECT COUNT(*) FROM data_requests WHERE status = 'open' AND kind = 'deletion')::int AS privacy`
+    ))!;
+
     const data: AdminOverviewData = {
       settings: toAdminSettings(settings),
       integrations: { paystack: ctx.paystack.configured, email: ctx.email.configured, uploads: Boolean(ctx.config.blobToken) },
@@ -156,7 +173,7 @@ export function createAdminRouter(ctx: AppContext): Router {
         totalPromoCreditsGranted: credit.promo,
         totalCreditsConsumed: consumed.n,
         totalUnusedCredits: walletAgg.unused,
-        totalUnusedCreditValueNaira: naira(walletAgg.unused_purchased * settings.creditValueKobo),
+        totalUnusedCreditValueNaira: naira(Number(walletAgg.unused_value)),
         totalUnlockedRevenueNaira: naira(rev.gross),
         platformCommissionNaira: naira(rev.platform),
         creatorEarningsNaira: naira(rev.creator),
@@ -167,6 +184,12 @@ export function createAdminRouter(ctx: AppContext): Router {
         pendingReviewCount: queues.review,
         openRefundRequests: queues.refunds,
         payoutQueueCount: queues.payouts,
+        openContentReports: opsQueues.reports,
+        openAppeals: opsQueues.appeals,
+        openSupportTickets: opsQueues.support,
+        campaignsInReview: opsQueues.campaigns,
+        advertisersPending: opsQueues.advertisers,
+        openPrivacyRequests: opsQueues.privacy,
       },
       packages: packages.map(toPackageDto),
       wallets: wallets.map((w) => ({
@@ -179,8 +202,9 @@ export function createAdminRouter(ctx: AppContext): Router {
         purchasedCredits: w.purchased_credits,
         promoCredits: w.promo_credits,
         totalCredits: w.purchased_credits + w.promo_credits,
-        unusedValueNaira: naira(w.purchased_credits * settings.creditValueKobo),
+        unusedValueNaira: naira(Number(w.purchased_value_kobo)),
         updatedAt: w.updated_at,
+        staffRoles: w.staff_roles ?? [],
       })),
       payments: payments.map(toPaymentDto),
       unlocks: unlocks.map((u) => ({
@@ -227,6 +251,29 @@ export function createAdminRouter(ctx: AppContext): Router {
         createdAt: f.created_at,
       })),
     };
+    // Editors and support staff see the work queues, not the money or the customer lists.
+    if (!hasPermission(req, 'finance')) {
+      for (const key of [
+        'totalCreditsPurchased',
+        'totalPromoCreditsGranted',
+        'totalCreditsConsumed',
+        'totalUnusedCredits',
+        'totalUnusedCreditValueNaira',
+        'totalUnlockedRevenueNaira',
+        'platformCommissionNaira',
+        'creatorEarningsNaira',
+        'failedPaymentsCount',
+        'pendingPaymentsCount',
+        'totalReferrals',
+        'rewardedReferrals',
+      ] as const)
+        data.kpis[key] = 0;
+      data.wallets = [];
+      data.payments = [];
+      data.unlocks = [];
+      data.ledger = [];
+      data.fraudAlerts = [];
+    }
     res.json(data);
   });
 
@@ -243,6 +290,14 @@ export function createAdminRouter(ctx: AppContext): Router {
         earningsHoldDays: z.coerce.number().int().min(0).max(60).optional(),
         autoPayoutsEnabled: z.boolean().optional(),
         refundRequestWindowDays: z.coerce.number().int().min(1).max(90).optional(),
+        lowBalanceThresholdCredits: z.coerce.number().int().min(0).max(1000).optional(),
+        promoCreditExpiryDays: z.coerce.number().int().min(0).max(3650).optional(),
+        promotionCpmNaira: z.coerce.number().min(10).max(1_000_000).optional(),
+        adCpmNaira: z.coerce.number().min(10).max(1_000_000).optional(),
+        campaignMinBudgetNaira: z.coerce.number().min(100).max(100_000_000).optional(),
+        adFrequencyCap: z.coerce.number().int().min(1).max(50).optional(),
+        maxVideoMb: z.coerce.number().int().min(5).max(5000).optional(),
+        maxDocumentMb: z.coerce.number().int().min(1).max(500).optional(),
       }),
       req.body
     );
@@ -256,6 +311,14 @@ export function createAdminRouter(ctx: AppContext): Router {
       if (body.earningsHoldDays !== undefined) await setSetting(q, 'earnings_hold_days', String(body.earningsHoldDays));
       if (body.autoPayoutsEnabled !== undefined) await setSetting(q, 'auto_payouts_enabled', String(body.autoPayoutsEnabled));
       if (body.refundRequestWindowDays !== undefined) await setSetting(q, 'refund_request_window_days', String(body.refundRequestWindowDays));
+      if (body.lowBalanceThresholdCredits !== undefined) await setSetting(q, 'low_balance_threshold_credits', String(body.lowBalanceThresholdCredits));
+      if (body.promoCreditExpiryDays !== undefined) await setSetting(q, 'promo_credit_expiry_days', String(body.promoCreditExpiryDays));
+      if (body.promotionCpmNaira !== undefined) await setSetting(q, 'promotion_cpm_kobo', String(nairaToKobo(body.promotionCpmNaira)));
+      if (body.adCpmNaira !== undefined) await setSetting(q, 'ad_cpm_kobo', String(nairaToKobo(body.adCpmNaira)));
+      if (body.campaignMinBudgetNaira !== undefined) await setSetting(q, 'campaign_min_budget_kobo', String(nairaToKobo(body.campaignMinBudgetNaira)));
+      if (body.adFrequencyCap !== undefined) await setSetting(q, 'ad_frequency_cap', String(body.adFrequencyCap));
+      if (body.maxVideoMb !== undefined) await setSetting(q, 'max_video_mb', String(body.maxVideoMb));
+      if (body.maxDocumentMb !== undefined) await setSetting(q, 'max_document_mb', String(body.maxDocumentMb));
       if (body.categoryCredits) {
         const current = (await getSettings(q)).categoryCredits;
         for (const [cat, val] of Object.entries(body.categoryCredits)) {
@@ -389,7 +452,7 @@ export function createAdminRouter(ctx: AppContext): Router {
   // Content moderation
   router.get('/admin/articles', async (req, res) => {
     const query = parse(
-      pagination.extend({ status: z.enum(['draft', 'pending_review', 'published', 'rejected', 'archived', 'all']).default('pending_review') }),
+      pagination.extend({ status: z.enum(['draft', 'pending_review', 'published', 'rejected', 'archived', 'taken_down', 'all']).default('pending_review') }),
       req.query
     );
     const rows = await ctx.db.query<{
@@ -408,9 +471,17 @@ export function createAdminRouter(ctx: AppContext): Router {
       published_at: string | null;
       updated_at: string;
       reads: number;
+      content_type: AdminArticleRow['contentType'];
+      access_type: AdminArticleRow['accessType'];
+      price_credits: number | null;
+      takedown_reason: string | null;
+      rights_declared_at: string | null;
+      open_reports: number;
     }>(
       `SELECT a.id, a.slug, a.title, a.subtitle, a.category, a.author_id, a.author_name, a.status, a.review_note,
               a.is_featured, a.featured_rank, a.submitted_at, a.published_at, a.updated_at,
+              a.content_type, a.access_type, a.price_credits, a.takedown_reason, a.rights_declared_at,
+              (SELECT count(*)::int FROM content_reports r WHERE r.target_type = 'article' AND r.target_id = a.id AND r.status = 'open') AS open_reports,
               (SELECT count(*)::int FROM article_unlocks u WHERE u.article_id = a.id AND u.status = 'unlocked') AS reads
        FROM articles a
        WHERE ($1 = 'all' AND a.status <> 'draft') OR a.status = $1
@@ -434,6 +505,12 @@ export function createAdminRouter(ctx: AppContext): Router {
       publishedAt: a.published_at,
       updatedAt: a.updated_at,
       readsCount: a.reads,
+      contentType: a.content_type,
+      accessType: a.access_type,
+      priceCredits: a.price_credits,
+      takedownReason: a.takedown_reason,
+      rightsDeclared: Boolean(a.rights_declared_at),
+      openReports: a.open_reports,
     }));
     res.json({ articles });
   });
@@ -451,12 +528,24 @@ export function createAdminRouter(ctx: AppContext): Router {
   router.post('/admin/articles/:id/approve', async (req: AuthedRequest, res) => {
     const a = await loadArticleWithAuthor(String(req.params.id));
     if (a.status !== 'pending_review' && a.status !== 'rejected') throw new HttpError(409, `This article is ${a.status.replace('_', ' ')}.`);
+    const wasPublishedBefore = Boolean((await ctx.db.one<{ p: string | null }>('SELECT published_at AS p FROM articles WHERE id = $1', [a.id]))?.p);
     await ctx.db.query(
       `UPDATE articles SET status = 'published', review_note = NULL, reviewed_at = now(), reviewed_by = $1,
          published_at = COALESCE(published_at, now()), updated_at = now() WHERE id = $2`,
       [req.authUser!.id, a.id]
     );
     await log(req, 'article.approve', 'article', a.id, { title: a.title });
+    await publishMedia(ctx.db, a.id);
+    if (!wasPublishedBefore) {
+      const followers = await ctx.db.query<{ follower_id: string }>(
+        'SELECT f.follower_id FROM follows f JOIN articles a ON a.author_id = f.creator_id WHERE a.id = $1',
+        [a.id]
+      );
+      await notifyMany(ctx.db, followers.map((f) => f.follower_id), 'followed_creator_published', {
+        title: `New from ${a.author_name}: ${a.title}`,
+        link: `/articles/${a.slug}`,
+      });
+    }
     await ctx.email.send(a.author_email, {
       template: 'article_approved',
       name: a.author_name,

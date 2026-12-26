@@ -1,10 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Bell, CheckCircle2, Download, KeyRound, Loader2, LogOut, MailCheck, MailWarning, ShieldCheck, UserRound } from 'lucide-react';
 import { ImageUploadButton } from '../components/ImageUpload.tsx';
-import { Alert, Button, Card, errorMessage, Field, Input, Page, PageHeader, Spinner, Textarea } from '../components/ui.tsx';
+import { CenteredShell as AuthShell } from '../components/CenteredShell.tsx';
+import { Alert, Avatar, Badge, Button, buttonClass, Card, errorMessage, Field, Input, Page, Textarea } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
-import { useSession } from '../lib/session.tsx';
+import { date, dateTime } from '../lib/format.ts';
+import type { NotificationPrefs, PrivacyStatus } from '../types/mms.ts';
+import { isPublisherRole, useSession } from '../lib/session.tsx';
 import { useDocumentTitle } from '../lib/useDocumentTitle.ts';
+
+const ROLE_LABEL: Record<string, string> = { reader: 'Reader', creator: 'Creator', publisher: 'Publisher', admin: 'Administrator' };
+
+/** A settings block: what it is on the left, the form on the right. */
+function SettingsSection({ id, icon, title, description, children }: { id: string; icon: React.ReactNode; title: string; description: string; children: React.ReactNode }) {
+  return (
+    <section id={id} className="scroll-mt-24 grid md:grid-cols-[240px_minmax(0,1fr)] gap-4 md:gap-10 py-10 border-t border-line first:border-t-0 first:pt-0">
+      <div>
+        <div className="flex items-center gap-2 text-ink">
+          <span className="text-brass-ink">{icon}</span>
+          <h2 className="font-sans text-[15px] font-semibold">{title}</h2>
+        </div>
+        <p className="mt-2 text-[13.5px] leading-relaxed text-ink-3">{description}</p>
+      </div>
+      <Card className="p-5 sm:p-6 space-y-5">{children}</Card>
+    </section>
+  );
+}
 
 export function AccountPage() {
   useDocumentTitle('Account');
@@ -57,50 +79,261 @@ export function AccountPage() {
     navigate('/');
   };
 
+  const sections = [
+    { id: 'profile', label: 'Profile' },
+    { id: 'password', label: 'Password' },
+    { id: 'notifications', label: 'Notifications' },
+    { id: 'sessions', label: 'Sessions' },
+    { id: 'privacy', label: 'Your data' },
+  ];
+
   return (
-    <Page narrow>
-      <PageHeader title="Account settings" eyebrow={user.email} />
-      <div className="space-y-6">
-        <Card className="p-5 space-y-4">
-          <h2 className="text-lg font-bold">Profile</h2>
-          <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
-          <Field label="Bio" hint="Shown on your author page.">
-            {(id) => <Textarea id={id} rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={600} />}
-          </Field>
-          <Field label="Photo URL">
-            {(id) => (
-              <div className="flex flex-wrap items-center gap-3">
-                {avatarUrl && <img src={avatarUrl} alt="" className="w-12 h-12 rounded-full object-cover border border-[#E5E0D5]" />}
-                <Input id={id} value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://…" className="flex-1 min-w-[200px]" />
-                <ImageUploadButton kind="avatar" label="Upload photo" onUploaded={(url) => setAvatarUrl(url)} />
-              </div>
+    <Page>
+      <header className="flex flex-col sm:flex-row sm:items-center gap-5 pb-8 mb-10 border-b border-line">
+        {avatarUrl ? <img src={avatarUrl} alt="" className="w-16 h-16 rounded-full object-cover ring-1 ring-line" /> : <Avatar name={user.name} size={64} />}
+        <div className="min-w-0 flex-1">
+          <div className="eyebrow text-brass-ink">Account settings</div>
+          <h1 className="mt-1.5 text-[32px] sm:text-[38px] leading-tight font-medium text-ink truncate">{user.name}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13.5px] text-ink-3">
+            <span>{user.email}</span>
+            {user.emailVerified ? (
+              <Badge tone="green" dot>
+                Email confirmed
+              </Badge>
+            ) : (
+              <Badge tone="amber" dot>
+                Email not confirmed
+              </Badge>
             )}
-          </Field>
-          {profileMsg && <Alert tone={profileMsg.tone}>{profileMsg.text}</Alert>}
-          <Button onClick={saveProfile} loading={savingProfile}>Save profile</Button>
-        </Card>
+            <span aria-hidden="true">·</span>
+            <span>{ROLE_LABEL[user.role] ?? user.role} since {date(user.createdAt)}</span>
+          </div>
+        </div>
+        <div className="rounded-lg border border-dashed border-line-2 px-4 py-3">
+          <div className="text-[11.5px] text-ink-3">Your referral code</div>
+          <Link to="/referrals" className="font-mono text-[15px] font-semibold tracking-wider text-ink hover:text-brass-ink">
+            {user.referralCode}
+          </Link>
+        </div>
+      </header>
 
-        <Card className="p-5 space-y-4">
-          <h2 className="text-lg font-bold">Password</h2>
-          <Field label="Current password">
-            {(id) => <Input id={id} type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />}
-          </Field>
-          <Field label="New password" hint="At least 8 characters.">
-            {(id) => <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />}
-          </Field>
-          {pwMsg && <Alert tone={pwMsg.tone}>{pwMsg.text}</Alert>}
-          <Button onClick={changePassword} loading={savingPw} disabled={!currentPassword || newPassword.length < 8}>
-            Change password
-          </Button>
-        </Card>
+      <div className="grid lg:grid-cols-[180px_minmax(0,1fr)] gap-10">
+        <nav aria-label="Settings sections" className="hidden lg:block">
+          <ul className="sticky top-24 space-y-1 text-sm">
+            {sections.map((s) => (
+              <li key={s.id}>
+                <a href={`#${s.id}`} className="block rounded-md px-3 py-2 text-ink-2 hover:text-ink hover:bg-surface-2">
+                  {s.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
 
-        <Card className="p-5 space-y-3">
-          <h2 className="text-lg font-bold">Sessions</h2>
-          <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">Lost a phone or used a shared computer? Sign out of MMS PLUS on every device.</p>
-          <Button variant="secondary" onClick={logoutEverywhere}>Sign out everywhere</Button>
-        </Card>
+        <div>
+          <SettingsSection id="profile" icon={<UserRound className="w-4 h-4" />} title="Profile" description="Your name and bio appear on your author page and next to any comments you post.">
+            <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />}</Field>
+            <Field label="Bio" hint={`Shown on your author page. ${600 - bio.length} characters left.`}>
+              {(id) => <Textarea id={id} rows={4} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={600} placeholder="What you cover, where you've worked, what readers should know about you." />}
+            </Field>
+            <Field label="Photo" hint="A square image works best. Paste a link or upload one.">
+              {(id) => (
+                <div className="flex flex-wrap items-center gap-3">
+                  {avatarUrl ? <img src={avatarUrl} alt="" className="w-10 h-10 rounded-full object-cover ring-1 ring-line" /> : <Avatar name={name || user.name} size={40} />}
+                  <Input id={id} value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://…" className="flex-1 min-w-[200px]" />
+                  <ImageUploadButton kind="avatar" label="Upload photo" onUploaded={(url) => setAvatarUrl(url)} />
+                </div>
+              )}
+            </Field>
+            {profileMsg && <Alert tone={profileMsg.tone}>{profileMsg.text}</Alert>}
+            <div className="flex justify-end pt-1">
+              <Button onClick={saveProfile} loading={savingProfile}>
+                Save profile
+              </Button>
+            </div>
+          </SettingsSection>
+
+          <SettingsSection id="password" icon={<KeyRound className="w-4 h-4" />} title="Password" description="Changing your password signs you out on every other device.">
+            <Field label="Current password">
+              {(id) => <Input id={id} type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />}
+            </Field>
+            <Field label="New password" hint="At least 8 characters.">
+              {(id) => <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />}
+            </Field>
+            {pwMsg && <Alert tone={pwMsg.tone}>{pwMsg.text}</Alert>}
+            <div className="flex justify-end pt-1">
+              <Button onClick={changePassword} loading={savingPw} disabled={!currentPassword || newPassword.length < 8}>
+                Change password
+              </Button>
+            </div>
+          </SettingsSection>
+
+          <NotificationSettings />
+
+          <SettingsSection id="sessions" icon={<LogOut className="w-4 h-4" />} title="Sessions" description="Lost a phone or used a shared computer? Sign out of MMS PLUS everywhere at once.">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <p className="text-sm text-ink-2 max-w-sm">You'll need to sign in again on this device too. Your wallet and library are not affected.</p>
+              <Button variant="secondary" onClick={logoutEverywhere}>
+                Sign out everywhere
+              </Button>
+            </div>
+          </SettingsSection>
+
+          <PrivacySettings />
+        </div>
       </div>
     </Page>
+  );
+}
+
+const PREF_LABELS: Array<{ key: keyof NotificationPrefs; label: string; hint: string }> = [
+  { key: 'lowBalance', label: 'Low balance', hint: 'When your credits drop below the top-up reminder level or run out.' },
+  { key: 'unlockReceipts', label: 'Unlock receipts', hint: 'A note in your inbox each time you unlock a story.' },
+  { key: 'followedCreators', label: 'Writers you follow', hint: 'When someone you follow publishes a new story.' },
+  { key: 'campaignUpdates', label: 'Promotions and ads', hint: 'Approval, budget and end-of-campaign updates.' },
+  { key: 'productNews', label: 'News from MMS PLUS by email', hint: 'Occasional product news. Off unless you choose it.' },
+];
+
+function NotificationSettings() {
+  const { user, setUser } = useSession();
+  const [error, setError] = useState<string | null>(null);
+  if (!user) return null;
+  const prefs = user.notificationPrefs;
+  const toggle = async (key: keyof NotificationPrefs) => {
+    setError(null);
+    const next = { ...prefs, [key]: !prefs[key] };
+    setUser({ ...user, notificationPrefs: next });
+    try {
+      const r = await api.updatePrefs({ [key]: next[key] });
+      setUser({ ...user, notificationPrefs: r.prefs });
+    } catch (err) {
+      setUser({ ...user, notificationPrefs: prefs });
+      setError(errorMessage(err));
+    }
+  };
+  return (
+    <SettingsSection
+      id="notifications"
+      icon={<Bell className="w-4 h-4" />}
+      title="Notifications"
+      description="Payment receipts, refunds, payouts and moderation decisions always reach you. Choose the rest."
+    >
+      <ul className="divide-y divide-line -my-2">
+        {PREF_LABELS.map((p) => (
+          <li key={p.key} className="flex items-start justify-between gap-4 py-3">
+            <div>
+              <div className="text-[14.5px] font-medium text-ink">{p.label}</div>
+              <div className="text-[13px] text-ink-3">{p.hint}</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={prefs[p.key]}
+              aria-label={p.label}
+              onClick={() => toggle(p.key)}
+              className={`relative mt-0.5 w-10 h-6 shrink-0 rounded-full transition-colors cursor-pointer ${prefs[p.key] ? 'bg-positive' : 'bg-line-2'}`}
+            >
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${prefs[p.key] ? 'translate-x-4' : ''}`} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && <Alert tone="error">{error}</Alert>}
+    </SettingsSection>
+  );
+}
+
+function PrivacySettings() {
+  const { user, wallet } = useSession();
+  const [status, setStatus] = useState<PrivacyStatus | null>(null);
+  const [reason, setReason] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  useEffect(() => {
+    api.privacy().then(setStatus).catch(() => setStatus({ deletionRequest: null }));
+  }, []);
+  if (!user) return null;
+  const open = status?.deletionRequest?.status === 'open' ? status.deletionRequest : null;
+
+  const request = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api.requestDeletion(reason);
+      setMsg({ tone: 'success', text: r.message });
+      setStatus(await api.privacy());
+      setConfirm(false);
+    } catch (err) {
+      setMsg({ tone: 'error', text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancel = async () => {
+    await api.cancelDeletion();
+    setStatus(await api.privacy());
+    setMsg({ tone: 'success', text: 'Request cancelled. Your account stays open.' });
+  };
+
+  return (
+    <SettingsSection
+      id="privacy"
+      icon={<ShieldCheck className="w-4 h-4" />}
+      title="Your data"
+      description="Download everything we hold about you, or ask us to delete your account. See the Privacy Notice for how long we keep records."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <p className="text-sm text-ink-2 max-w-sm">A file with your profile, wallet, payments, unlocks, comments, history and more.</p>
+        <a href={api.exportUrl} className={buttonClass('secondary')} download>
+          <Download className="w-4 h-4" /> Download my data
+        </a>
+      </div>
+      <div className="border-t border-line pt-5">
+        <h3 className="font-sans text-[14.5px] font-semibold text-ink">Delete my account</h3>
+        {open ? (
+          <div className="mt-2 space-y-3">
+            <Alert tone="info">
+              You asked for deletion on {dateTime(open.createdAt)}. We will confirm by email within 30 days.
+            </Alert>
+            <Button variant="secondary" size="sm" onClick={cancel}>
+              Cancel the request
+            </Button>
+          </div>
+        ) : user.role === 'admin' ? (
+          <p className="mt-2 text-sm text-ink-3">Super admin accounts are closed by another super admin.</p>
+        ) : (
+          <div className="mt-2 space-y-3">
+            <p className="text-sm text-ink-2">
+              We remove your name, email, history and saved stories. Payment and earnings records are kept without your name for the period the law requires.
+              {wallet && wallet.purchasedCredits > 0 && (
+                <strong className="text-ink"> You still have {wallet.purchasedCredits} purchased credits; they are lost when the account is deleted.</strong>
+              )}
+              {isPublisherRole(user.role) && ' Withdraw any available earnings first.'}
+            </p>
+            {status?.deletionRequest?.status === 'rejected' && status.deletionRequest.note && <Alert tone="warning">Your last request was declined: {status.deletionRequest.note}</Alert>}
+            {confirm ? (
+              <>
+                <Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Anything you want to tell us (optional)" maxLength={1000} />
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="danger" onClick={request} loading={busy}>
+                    Ask to delete my account
+                  </Button>
+                  <Button variant="ghost" onClick={() => setConfirm(false)}>
+                    Keep my account
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <Button variant="secondary" onClick={() => setConfirm(true)}>
+                Delete my account…
+              </Button>
+            )}
+          </div>
+        )}
+        {msg && <Alert tone={msg.tone} className="mt-3">{msg.text}</Alert>}
+      </div>
+    </SettingsSection>
   );
 }
 
@@ -134,25 +367,44 @@ export function VerifyEmailPage() {
   }, [token, refresh]);
 
   return (
-    <Page narrow>
-      <Card className="p-8 text-center">
-        {state === 'working' && <Spinner label="Confirming your email…" />}
+    <AuthShell>
+      <div className="text-center" role="status">
+        {state === 'working' && (
+          <>
+            <Loader2 className="w-8 h-8 mx-auto text-ink-3 animate-spin" aria-hidden="true" />
+            <h1 className="mt-5 text-[26px] font-medium text-ink">Confirming your email…</h1>
+            <p className="mt-2 text-sm text-ink-3">This only takes a moment.</p>
+          </>
+        )}
         {state === 'done' && (
           <>
-            <h1 className="text-2xl font-bold">Email confirmed</h1>
-            <p className="mt-2 text-sm text-[#4B5563] dark:text-[#94A3B8]">Thanks. Your account is fully set up.</p>
-            <Link to="/" className="mt-5 inline-block font-semibold underline">Go to publications</Link>
+            <span className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-positive-soft text-positive">
+              <MailCheck className="w-7 h-7" aria-hidden="true" />
+            </span>
+            <h1 className="mt-5 text-[28px] font-medium text-ink">Email confirmed</h1>
+            <p className="mt-2 text-[15px] leading-relaxed text-ink-2">Thanks. Your account is fully set up, so you can top up, submit stories and request payouts.</p>
+            <Link to="/" className={buttonClass('primary', 'lg', 'mt-7 w-full')}>
+              Start reading
+            </Link>
           </>
         )}
         {state === 'error' && (
           <>
-            <h1 className="text-2xl font-bold">We couldn’t confirm that link</h1>
-            <Alert tone="error" className="mt-4 text-left">{error}</Alert>
-            <p className="mt-3 text-sm text-[#4B5563] dark:text-[#94A3B8]">Sign in and use “Resend email” on the banner to get a fresh link.</p>
+            <span className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-caution-soft text-caution">
+              <MailWarning className="w-7 h-7" aria-hidden="true" />
+            </span>
+            <h1 className="mt-5 text-[28px] font-medium text-ink">We couldn't confirm that link</h1>
+            <Alert tone="error" className="mt-5 text-left">
+              {error}
+            </Alert>
+            <p className="mt-4 text-sm leading-relaxed text-ink-3">Links expire after a while. Sign in and use “Resend email” on the yellow banner to get a fresh one.</p>
+            <Link to="/" className={buttonClass('secondary', 'md', 'mt-6')}>
+              Back to stories
+            </Link>
           </>
         )}
-      </Card>
-    </Page>
+      </div>
+    </AuthShell>
   );
 }
 
@@ -173,18 +425,44 @@ export function ForgotPasswordPage() {
       setBusy(false);
     }
   };
+  const sent = msg?.tone === 'success';
   return (
-    <Page narrow>
-      <Card className="p-6 sm:p-8 max-w-md mx-auto">
-        <h1 className="text-2xl font-bold">Reset your password</h1>
-        <p className="mt-1 text-sm text-[#4B5563] dark:text-[#94A3B8]">Enter your email and we’ll send you a link to choose a new password.</p>
-        <form onSubmit={submit} className="mt-5 space-y-4">
-          <Field label="Email">{(id) => <Input id={id} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />}</Field>
-          {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
-          <Button type="submit" loading={busy} className="w-full">Send reset link</Button>
-        </form>
-      </Card>
-    </Page>
+    <AuthShell>
+      {sent ? (
+        <div className="text-center">
+          <span className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-positive-soft text-positive">
+            <MailCheck className="w-7 h-7" aria-hidden="true" />
+          </span>
+          <h1 className="mt-5 text-[28px] font-medium text-ink">Check your inbox</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-ink-2">{msg.text}</p>
+          <p className="mt-4 text-[13px] text-ink-3">Nothing after a few minutes? Look in spam, or try again with the address you signed up with.</p>
+          <Button variant="secondary" className="mt-6" onClick={() => setMsg(null)}>
+            Use a different email
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="eyebrow text-brass-ink">Account recovery</div>
+          <h1 className="mt-2 text-[30px] leading-tight font-medium text-ink">Reset your password</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-ink-2">Enter the email you signed up with and we'll send you a link to choose a new password.</p>
+          <form onSubmit={submit} className="mt-7 space-y-5">
+            <Field label="Email address">
+              {(id) => <Input id={id} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="you@company.com" />}
+            </Field>
+            {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+            <Button type="submit" size="lg" loading={busy} className="w-full">
+              Send reset link
+            </Button>
+          </form>
+          <p className="mt-6 text-center text-[13px] text-ink-3">
+            Remembered it?{' '}
+            <Link to="/" className="font-medium text-ink underline underline-offset-2 decoration-brass">
+              Back to MMS PLUS
+            </Link>
+          </p>
+        </>
+      )}
+    </AuthShell>
   );
 }
 
@@ -210,25 +488,39 @@ export function ResetPasswordPage() {
     }
   };
   return (
-    <Page narrow>
-      <Card className="p-6 sm:p-8 max-w-md mx-auto">
-        <h1 className="text-2xl font-bold">Choose a new password</h1>
-        {msg?.tone === 'success' ? (
-          <div className="mt-4 space-y-4">
-            <Alert tone="success">{msg.text}</Alert>
-            <Button onClick={() => openAuth('login')}>Sign in</Button>
-          </div>
-        ) : (
-          <form onSubmit={submit} className="mt-5 space-y-4">
-            <Field label="New password" hint="At least 8 characters. You’ll be signed out of other devices.">
+    <AuthShell>
+      {msg?.tone === 'success' ? (
+        <div className="text-center">
+          <span className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-positive-soft text-positive">
+            <CheckCircle2 className="w-7 h-7" aria-hidden="true" />
+          </span>
+          <h1 className="mt-5 text-[28px] font-medium text-ink">Password updated</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-ink-2">{msg.text}</p>
+          <Button size="lg" className="mt-7 w-full" onClick={() => openAuth('login')}>
+            Sign in
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="eyebrow text-brass-ink">Account recovery</div>
+          <h1 className="mt-2 text-[30px] leading-tight font-medium text-ink">Choose a new password</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-ink-2">Pick something you haven't used here before. You'll be signed out of other devices.</p>
+          <form onSubmit={submit} className="mt-7 space-y-5">
+            <Field label="New password" hint="At least 8 characters.">
               {(id) => <Input id={id} type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
             </Field>
             {msg && <Alert tone="error">{msg.text}</Alert>}
-            <Button type="submit" loading={busy} className="w-full" disabled={!token}>Save new password</Button>
-            {!token && <p className="text-xs text-[#B91C1C]">This link is missing its token. Request a new one.</p>}
+            {!token && (
+              <Alert tone="warning">
+                This link is missing its token. <Link to="/forgot-password" className="font-semibold underline">Request a new one</Link>.
+              </Alert>
+            )}
+            <Button type="submit" size="lg" loading={busy} className="w-full" disabled={!token}>
+              Save new password
+            </Button>
           </form>
-        )}
-      </Card>
-    </Page>
+        </>
+      )}
+    </AuthShell>
   );
 }

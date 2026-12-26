@@ -3,6 +3,10 @@ import { attachUser, csrfGuard } from './auth.ts';
 import type { AppContext } from './context.ts';
 import { errorHandler, HttpError } from './http.ts';
 import { createAdminRouter } from './routes/admin.ts';
+import { createAdminOpsRouter } from './routes/admin-ops.ts';
+import { createCampaignsRouter } from './routes/campaigns.ts';
+import { createEngagementRouter } from './routes/engagement.ts';
+import { createMediaRouter } from './routes/media.ts';
 import { createArticlesRouter } from './routes/articles.ts';
 import { createAuthRouter } from './routes/auth.ts';
 import { createCreatorRouter } from './routes/creator.ts';
@@ -51,7 +55,11 @@ export function createApp(ctx: AppContext, opts: AppOptions = {}): Express {
   app.use('/api', createArticlesRouter(ctx));
   app.use('/api', createPaymentsRouter(ctx));
   app.use('/api', createCreatorRouter(ctx));
+  app.use('/api', createEngagementRouter(ctx));
+  app.use('/api', createCampaignsRouter(ctx));
+  app.use('/api', createMediaRouter(ctx));
   app.use('/api', createAdminRouter(ctx));
+  app.use('/api', createAdminOpsRouter(ctx));
   app.use('/api', createUploadsRouter(ctx));
   app.use('/api', createCronRouter(ctx));
   app.use('/api', () => {

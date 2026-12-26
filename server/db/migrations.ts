@@ -340,6 +340,345 @@ export const MIGRATIONS: Array<{ id: string; sql: string }> = [
       ON CONFLICT (id) DO NOTHING;
     `,
   },
+  {
+    // Gaps against the implementation document (v2.0): roles, credit value at purchase,
+    // promotional credit expiry, content formats and access, media, engagement,
+    // notifications, reports, appeals, support, privacy requests and the shared
+    // campaign engine for creator promotion and business ads.
+    id: '003_document_gaps',
+    sql: `
+      CREATE TABLE user_roles (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('editor', 'finance', 'advertiser')),
+        granted_by TEXT REFERENCES users(id),
+        granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, role)
+      );
+
+      ALTER TABLE users DROP CONSTRAINT users_status_check;
+      ALTER TABLE users ADD CONSTRAINT users_status_check CHECK (status IN ('active', 'suspended', 'deleted'));
+      ALTER TABLE users ADD COLUMN notification_prefs JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE users ADD COLUMN terms_accepted_at TIMESTAMPTZ;
+      ALTER TABLE users ADD COLUMN deleted_at TIMESTAMPTZ;
+
+      -- Purchased credits keep the naira value they were bought at.
+      ALTER TABLE reader_wallets ADD COLUMN purchased_value_kobo BIGINT NOT NULL DEFAULT 0 CHECK (purchased_value_kobo >= 0);
+      UPDATE reader_wallets SET purchased_value_kobo = purchased_credits::bigint *
+        COALESCE((SELECT value::bigint FROM admin_settings WHERE key = 'credit_value_kobo'), 1000);
+      ALTER TABLE credit_ledger ADD COLUMN value_kobo BIGINT NOT NULL DEFAULT 0;
+      ALTER TABLE credit_ledger DROP CONSTRAINT credit_ledger_entry_type_check;
+      ALTER TABLE credit_ledger ADD CONSTRAINT credit_ledger_entry_type_check CHECK (entry_type IN (
+        'purchase', 'promo_grant', 'article_unlock', 'refund_restore', 'admin_adjustment', 'promo_expiry', 'platform_error_restore'));
+
+      -- Promotional credits are held in lots so each grant can carry its own expiry.
+      CREATE TABLE promo_credit_lots (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        source_ref TEXT NOT NULL,
+        credits INTEGER NOT NULL CHECK (credits > 0),
+        remaining INTEGER NOT NULL CHECK (remaining >= 0),
+        expires_at TIMESTAMPTZ,
+        reminded_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX promo_credit_lots_user_idx ON promo_credit_lots (user_id, expires_at) WHERE remaining > 0;
+      INSERT INTO promo_credit_lots (id, user_id, source_ref, credits, remaining)
+        SELECT 'pcl-open-' || user_id, user_id, 'opening-balance', promo_credits, promo_credits FROM reader_wallets WHERE promo_credits > 0;
+
+      -- Content formats, access and pricing.
+      ALTER TABLE articles ADD COLUMN content_type TEXT NOT NULL DEFAULT 'article' CHECK (content_type IN ('article', 'photo', 'video', 'report'));
+      ALTER TABLE articles ADD COLUMN access_type TEXT NOT NULL DEFAULT 'premium' CHECK (access_type IN ('free', 'premium'));
+      ALTER TABLE articles ADD COLUMN price_credits INTEGER CHECK (price_credits IS NULL OR price_credits > 0);
+      ALTER TABLE articles ADD COLUMN tags TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE articles ADD COLUMN source_references TEXT NOT NULL DEFAULT '';
+      ALTER TABLE articles ADD COLUMN gallery JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE articles ADD COLUMN video JSONB;
+      ALTER TABLE articles ADD COLUMN attachment_asset_id TEXT;
+      ALTER TABLE articles ADD COLUMN rights_declared_at TIMESTAMPTZ;
+      ALTER TABLE articles ADD COLUMN takedown_reason TEXT;
+      ALTER TABLE articles DROP CONSTRAINT articles_status_check;
+      ALTER TABLE articles ADD CONSTRAINT articles_status_check CHECK (status IN ('draft', 'pending_review', 'published', 'rejected', 'archived', 'taken_down'));
+      CREATE INDEX articles_tags_idx ON articles USING GIN (tags);
+      CREATE INDEX articles_type_idx ON articles (content_type, status);
+
+      CREATE TABLE media_assets (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'document', 'captions')),
+        access TEXT NOT NULL CHECK (access IN ('public', 'private')),
+        url TEXT NOT NULL,
+        pathname TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        size_bytes BIGINT NOT NULL DEFAULT 0,
+        original_name TEXT NOT NULL DEFAULT '',
+        duration_seconds INTEGER,
+        processing_status TEXT NOT NULL DEFAULT 'ready' CHECK (processing_status IN ('processing', 'ready', 'failed')),
+        moderation_status TEXT NOT NULL DEFAULT 'pending' CHECK (moderation_status IN ('pending', 'approved', 'removed')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX media_assets_owner_idx ON media_assets (owner_id, created_at DESC);
+
+      -- Measured events. One row per visitor, subject, kind and day, so refreshes never count twice.
+      CREATE TABLE content_events (
+        id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL,
+        article_id TEXT REFERENCES articles(id) ON DELETE CASCADE,
+        creator_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        visitor_key TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('open', 'qualified_read', 'video_start', 'video_qualified', 'share', 'profile_visit')),
+        watch_seconds INTEGER NOT NULL DEFAULT 0,
+        day DATE NOT NULL DEFAULT CURRENT_DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX content_events_dedupe ON content_events (subject, visitor_key, kind, day);
+      CREATE INDEX content_events_creator_idx ON content_events (creator_id, day);
+      CREATE INDEX content_events_user_idx ON content_events (user_id, updated_at DESC) WHERE user_id IS NOT NULL;
+
+      CREATE TABLE follows (
+        follower_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        creator_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (follower_id, creator_id),
+        CHECK (follower_id <> creator_id)
+      );
+      CREATE INDEX follows_creator_idx ON follows (creator_id);
+
+      CREATE TABLE article_ratings (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+        rating SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, article_id)
+      );
+
+      CREATE TABLE notifications (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        link TEXT,
+        read_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX notifications_user_idx ON notifications (user_id, created_at DESC);
+
+      CREATE TABLE content_reports (
+        id TEXT PRIMARY KEY,
+        target_type TEXT NOT NULL CHECK (target_type IN ('article', 'comment', 'campaign')),
+        target_id TEXT NOT NULL,
+        reporter_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('copyright', 'misleading', 'hate', 'harassment', 'illegal', 'sexual', 'spam', 'privacy', 'other')),
+        details TEXT NOT NULL DEFAULT '',
+        evidence_url TEXT,
+        claimant_name TEXT,
+        claimant_email TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'actioned', 'dismissed')),
+        resolution_note TEXT,
+        resolved_by TEXT REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        resolved_at TIMESTAMPTZ
+      );
+      CREATE INDEX content_reports_status_idx ON content_reports (status, created_at DESC);
+
+      CREATE TABLE appeals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        target_type TEXT NOT NULL CHECK (target_type IN ('article', 'campaign', 'ad_account')),
+        target_id TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'upheld', 'overturned')),
+        admin_note TEXT,
+        resolved_by TEXT REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        resolved_at TIMESTAMPTZ
+      );
+      CREATE UNIQUE INDEX appeals_one_open ON appeals (target_type, target_id) WHERE status = 'open';
+
+      CREATE TABLE support_tickets (
+        id TEXT PRIMARY KEY,
+        ticket_ref TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        category TEXT NOT NULL CHECK (category IN ('failed_payment', 'missing_credits', 'duplicate_deduction', 'access_problem', 'ad_dispute', 'payout_delay', 'account', 'other')),
+        subject TEXT NOT NULL,
+        reference TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'awaiting_reader', 'resolved')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX support_tickets_status_idx ON support_tickets (status, updated_at DESC);
+      CREATE TABLE support_messages (
+        id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL REFERENCES users(id),
+        is_staff BOOLEAN NOT NULL DEFAULT false,
+        body TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX support_messages_ticket_idx ON support_messages (ticket_id, created_at);
+
+      CREATE TABLE data_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL CHECK (kind IN ('deletion')),
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'completed', 'rejected', 'cancelled')),
+        admin_note TEXT,
+        resolved_by TEXT REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        resolved_at TIMESTAMPTZ
+      );
+      CREATE UNIQUE INDEX data_requests_one_open ON data_requests (user_id, kind) WHERE status = 'open';
+
+      -- Shared campaign engine. Creator promotion and business ads are separate account kinds,
+      -- so each has its own billing ledger.
+      CREATE TABLE ad_accounts (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL CHECK (kind IN ('creator', 'business')),
+        business_name TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        website TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        registration_number TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '',
+        verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK (verification_status IN ('unverified', 'pending', 'verified', 'rejected', 'suspended')),
+        verification_note TEXT,
+        verified_at TIMESTAMPTZ,
+        verified_by TEXT REFERENCES users(id),
+        terms_accepted_at TIMESTAMPTZ,
+        balance_kobo BIGINT NOT NULL DEFAULT 0 CHECK (balance_kobo >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (owner_id, kind)
+      );
+      CREATE TABLE ad_account_members (
+        account_id TEXT NOT NULL REFERENCES ad_accounts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('manager', 'viewer')),
+        added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (account_id, user_id)
+      );
+
+      CREATE TABLE campaigns (
+        id TEXT PRIMARY KEY,
+        campaign_ref TEXT NOT NULL UNIQUE,
+        account_id TEXT NOT NULL REFERENCES ad_accounts(id),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL CHECK (kind IN ('promotion', 'ad')),
+        name TEXT NOT NULL,
+        objective TEXT NOT NULL CHECK (objective IN ('reads', 'video_views', 'engagement', 'profile_visits', 'external_traffic', 'awareness', 'website_visits', 'leads', 'messages')),
+        format TEXT NOT NULL CHECK (format IN ('sponsored_story', 'image', 'video', 'carousel', 'text', 'profile')),
+        article_id TEXT REFERENCES articles(id),
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'awaiting_payment', 'under_review', 'scheduled', 'active', 'paused', 'completed', 'rejected', 'refunded')),
+        placements TEXT[] NOT NULL DEFAULT '{home_feed}',
+        target_categories TEXT[] NOT NULL DEFAULT '{}',
+        target_countries TEXT[] NOT NULL DEFAULT '{}',
+        budget_kobo BIGINT NOT NULL DEFAULT 0 CHECK (budget_kobo >= 0),
+        daily_cap_kobo BIGINT CHECK (daily_cap_kobo IS NULL OR daily_cap_kobo > 0),
+        allocated_kobo BIGINT NOT NULL DEFAULT 0,
+        spent_kobo BIGINT NOT NULL DEFAULT 0,
+        valid_impressions INTEGER NOT NULL DEFAULT 0,
+        valid_clicks INTEGER NOT NULL DEFAULT 0,
+        cpm_kobo INTEGER NOT NULL CHECK (cpm_kobo > 0),
+        frequency_cap INTEGER NOT NULL DEFAULT 3 CHECK (frequency_cap > 0),
+        starts_at TIMESTAMPTZ,
+        ends_at TIMESTAMPTZ,
+        headline TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        image_url TEXT,
+        video_url TEXT,
+        cta_label TEXT NOT NULL DEFAULT 'Learn more',
+        destination_url TEXT,
+        cards JSONB NOT NULL DEFAULT '[]'::jsonb,
+        utm JSONB NOT NULL DEFAULT '{}'::jsonb,
+        creative_version INTEGER NOT NULL DEFAULT 1,
+        review_note TEXT,
+        reviewed_by TEXT REFERENCES users(id),
+        reviewed_at TIMESTAMPTZ,
+        submitted_at TIMESTAMPTZ,
+        completed_at TIMESTAMPTZ,
+        budget_alert_sent BOOLEAN NOT NULL DEFAULT false,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CHECK (spent_kobo <= allocated_kobo)
+      );
+      CREATE INDEX campaigns_account_idx ON campaigns (account_id, created_at DESC);
+      CREATE INDEX campaigns_status_idx ON campaigns (status, kind);
+
+      CREATE TABLE campaign_creative_versions (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        snapshot JSONB NOT NULL,
+        created_by TEXT REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (campaign_id, version)
+      );
+
+      CREATE TABLE campaign_payments (
+        id TEXT PRIMARY KEY,
+        payment_ref TEXT NOT NULL UNIQUE,
+        account_id TEXT NOT NULL REFERENCES ad_accounts(id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        campaign_id TEXT REFERENCES campaigns(id),
+        amount_kobo BIGINT NOT NULL CHECK (amount_kobo > 0),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'failed', 'abandoned')),
+        gateway_reference TEXT,
+        gateway_channel TEXT,
+        authorization_url TEXT,
+        failure_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        verified_at TIMESTAMPTZ
+      );
+      CREATE INDEX campaign_payments_account_idx ON campaign_payments (account_id, created_at DESC);
+
+      CREATE TABLE campaign_ledger (
+        id TEXT PRIMARY KEY,
+        entry_ref TEXT NOT NULL UNIQUE,
+        account_id TEXT NOT NULL REFERENCES ad_accounts(id),
+        campaign_id TEXT REFERENCES campaigns(id),
+        entry_type TEXT NOT NULL CHECK (entry_type IN ('deposit', 'allocate', 'release', 'spend', 'refund', 'adjustment')),
+        amount_kobo BIGINT NOT NULL,
+        balance_after_kobo BIGINT NOT NULL,
+        reference_id TEXT NOT NULL,
+        description TEXT NOT NULL,
+        actor_id TEXT REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX campaign_ledger_account_idx ON campaign_ledger (account_id, created_at DESC);
+
+      CREATE TABLE ad_events (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL CHECK (event_type IN ('impression', 'click')),
+        token_id TEXT NOT NULL,
+        viewer_key TEXT NOT NULL,
+        placement TEXT NOT NULL,
+        valid BOOLEAN NOT NULL,
+        invalid_reason TEXT,
+        cost_kobo INTEGER NOT NULL DEFAULT 0,
+        day DATE NOT NULL DEFAULT CURRENT_DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX ad_events_token_unique ON ad_events (token_id, event_type);
+      CREATE INDEX ad_events_campaign_day_idx ON ad_events (campaign_id, day);
+      CREATE INDEX ad_events_viewer_idx ON ad_events (campaign_id, viewer_key, day) WHERE valid;
+
+      INSERT INTO admin_settings (key, value) VALUES
+        ('low_balance_threshold_credits', '15'),
+        ('promo_credit_expiry_days', '0'),
+        ('promotion_cpm_kobo', '150000'),
+        ('ad_cpm_kobo', '250000'),
+        ('campaign_min_budget_kobo', '500000'),
+        ('ad_frequency_cap', '3'),
+        ('max_video_mb', '200'),
+        ('max_document_mb', '25')
+      ON CONFLICT (key) DO NOTHING;
+    `,
+  },
 ];
 
 /** Applies any migrations not yet recorded. Safe to run on every deploy. */

@@ -14,11 +14,15 @@ describe('catalog and reading', () => {
   test('lists published stories with search', async () => {
     const all = await srv.client().get('/api/articles');
     assert.equal(all.status, 200);
-    assert.equal(all.json.total, 8);
+    assert.equal(all.json.total, 11, 'eight original stories plus the free, photo and video samples');
     const hits = await srv.client().get('/api/articles?q=lekki');
     assert.ok(hits.json.articles.length >= 1);
     assert.ok(hits.json.articles.some((a: { id: string }) => a.id === 'art-lekki-corridor'));
-    assert.ok(hits.json.total < 8, 'search narrows the list');
+    assert.ok(hits.json.total < 11, 'search narrows the list');
+    const photos = await srv.client().get('/api/articles?type=photo');
+    assert.deepEqual(photos.json.articles.map((a: { id: string }) => a.id), ['art-photo-lagos-quays']);
+    const tagged = await srv.client().get('/api/articles?tag=rail');
+    assert.ok(tagged.json.articles.length >= 2 && tagged.json.articles.every((a: { tags: string[] }) => a.tags.includes('rail')));
     const byAuthor = await srv.client().get('/api/articles?author=usr-creator-zainab');
     assert.ok(byAuthor.json.articles.every((a: { authorId: string }) => a.authorId === 'usr-creator-zainab'));
   });
