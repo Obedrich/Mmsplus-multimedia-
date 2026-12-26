@@ -1,0 +1,13 @@
+# Upload only what the build needs. Everything else (local databases, env files,
+# design documents and images in the project root) stays on this machine.
+/*
+!/index.html
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/vercel.json
+!/vite.config.ts
+!/public
+!/scripts
+!/server
+!/src
