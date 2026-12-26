@@ -1,311 +1,181 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AdminDashboard } from './components/AdminDashboard.tsx';
-import { ArticleReaderModal } from './components/ArticleReaderModal.tsx';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Link, Outlet, Route, Routes, useLocation } from 'react-router';
 import { AuthModal } from './components/AuthModal.tsx';
 import { BuyCreditsModal } from './components/BuyCreditsModal.tsx';
-import { CatalogView } from './components/CatalogView.tsx';
-import { CreatorDashboard } from './components/CreatorDashboard.tsx';
-import { ReaderDashboard } from './components/ReaderDashboard.tsx';
-import { ReferralView } from './components/ReferralView.tsx';
-import { type ActiveView, TopBar } from './components/TopBar.tsx';
-import { api, type ResolvedReferralInfo, setAuthToken } from './lib/api.ts';
+import { TopBar } from './components/TopBar.tsx';
+import { Button, EmptyState, Page, Spinner } from './components/ui.tsx';
+import { api } from './lib/api.ts';
+import { isPublisherRole, SessionProvider, useSession } from './lib/session.tsx';
 import { OFFICIAL_DOMAIN } from './lib/walletEngine.ts';
-import type { ArticleSummary, CreditPackage, UserProfile, WalletSummary } from './types/mms.ts';
+import { AccountPage, ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from './pages/AccountPages.tsx';
+import { AuthorPage } from './pages/AuthorPage.tsx';
+import { BookmarksPage } from './pages/BookmarksPage.tsx';
+import { CatalogPage } from './pages/CatalogPage.tsx';
+import { PaymentCallbackPage } from './pages/PaymentCallbackPage.tsx';
+import { ReferralsPage } from './pages/ReferralsPage.tsx';
+import { WalletPage } from './pages/WalletPage.tsx';
+import type { UserRole } from './types/mms.ts';
+
+// Loaded on demand: the article reader (Markdown renderer) and the writer and admin screens.
+const ArticlePage = lazy(() => import('./pages/ArticlePage.tsx').then((m) => ({ default: m.ArticlePage })));
+const AdminPage = lazy(() => import('./pages/admin/AdminPage.tsx').then((m) => ({ default: m.AdminPage })));
+const StudioPage = lazy(() => import('./pages/StudioPage.tsx').then((m) => ({ default: m.StudioPage })));
+const ArticleEditorPage = lazy(() => import('./pages/ArticleEditorPage.tsx').then((m) => ({ default: m.ArticleEditorPage })));
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window !== 'undefined') {
-      return window.localStorage.getItem('mmsplus_theme') === 'dark' ? 'dark' : 'light';
-    }
-    return 'light';
-  });
-  const [activeView, setActiveView] = useState<ActiveView>('publications');
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [wallet, setWallet] = useState<WalletSummary | null>(null);
-  const [articles, setArticles] = useState<ArticleSummary[]>([]);
-  const [packages, setPackages] = useState<CreditPackage[]>([]);
-  const [creditValueNaira, setCreditValueNaira] = useState<number>(10);
-  const [referrerBonusCredits, setReferrerBonusCredits] = useState<number>(15);
-  const [referredWelcomeCredits, setReferredWelcomeCredits] = useState<number>(10);
-  const [pendingInvite, setPendingInvite] = useState<ResolvedReferralInfo | null>(null);
-  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(true);
-  const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
+  return (
+    <BrowserRouter>
+      <SessionProvider>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route index element={<CatalogPage />} />
+            <Route path="articles/:slug" element={<ArticlePage />} />
+            <Route path="authors/:id" element={<AuthorPage />} />
+            <Route path="payments/callback" element={<PaymentCallbackPage />} />
+            <Route path="verify-email" element={<VerifyEmailPage />} />
+            <Route path="forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="reset-password" element={<ResetPasswordPage />} />
+            <Route element={<RequireAuth />}>
+              <Route path="wallet" element={<WalletPage />} />
+              <Route path="bookmarks" element={<BookmarksPage />} />
+              <Route path="referrals" element={<ReferralsPage />} />
+              <Route path="account" element={<AccountPage />} />
+            </Route>
+            <Route element={<RequireAuth roles={['creator', 'publisher', 'admin']} />}>
+              <Route path="studio" element={<StudioPage />} />
+              <Route path="studio/articles/new" element={<ArticleEditorPage />} />
+              <Route path="studio/articles/:id/edit" element={<ArticleEditorPage />} />
+            </Route>
+            <Route element={<RequireAuth roles={['admin']} />}>
+              <Route path="admin" element={<AdminPage />} />
+            </Route>
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </SessionProvider>
+    </BrowserRouter>
+  );
+}
 
-  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
-  const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
-  const [authDefaultRole, setAuthDefaultRole] = useState<'reader' | 'publisher' | 'creator'>('reader');
-  const [authPrefillRef, setAuthPrefillRef] = useState<string>('');
-  const [buyCreditsOpen, setBuyCreditsOpen] = useState<boolean>(false);
-
+function useTheme() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    window.localStorage.getItem('mmsplus_theme') === 'dark' ||
+    (!window.localStorage.getItem('mmsplus_theme') && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+      ? 'dark'
+      : 'light'
+  );
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark');
+    document.documentElement.classList.toggle('dark', theme === 'dark');
     window.localStorage.setItem('mmsplus_theme', theme);
   }, [theme]);
+  return { theme, toggle: useCallback(() => setTheme((t) => (t === 'light' ? 'dark' : 'light')), []) };
+}
 
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  }, []);
-
-  const openAuthModal = useCallback(
-    (
-      mode: 'login' | 'register' = 'login',
-      prefillRefCode?: string,
-      role?: 'reader' | 'publisher' | 'creator'
-    ) => {
-      setAuthModalTab(mode);
-      setAuthPrefillRef(prefillRefCode ?? '');
-      setAuthDefaultRole(role ?? 'reader');
-      setAuthModalOpen(true);
-    },
-    []
-  );
-
-  const refreshPublicData = useCallback(async () => {
-    try {
-      const [artRes, pkgRes] = await Promise.all([api.getArticles(), api.getPackages()]);
-      setArticles(artRes.articles);
-      setCreditValueNaira(artRes.settings.creditValueNaira);
-      setReferrerBonusCredits(artRes.settings.referrerBonusCredits ?? 15);
-      setReferredWelcomeCredits(artRes.settings.referredWelcomeCredits ?? 10);
-      setPackages(pkgRes.packages);
-    } catch {
-      // Handled gracefully
-    } finally {
-      setLoadingCatalog(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshPublicData();
-  }, [refreshPublicData, user?.id, refreshTrigger]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const refParam = params.get('ref')?.trim();
-    if (!refParam) return;
-    let cancelled = false;
-    api
-      .resolveReferralCode(refParam)
-      .then((info) => {
-        if (!cancelled) {
-          setPendingInvite(info);
-          setAuthPrefillRef(info.referralCode);
-        }
-      })
-      .catch(() => {
-        // Ignore unknown referral codes
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleAuthenticated = (payload: {
-    token: string;
-    user: UserProfile;
-    wallet: WalletSummary;
-  }) => {
-    setAuthToken(payload.token);
-    setUser(payload.user);
-    setWallet(payload.wallet);
-    setPendingInvite(null);
-    setRefreshTrigger((prev) => prev + 1);
-  };
-
-  const handleQuickDemoLogin = async (demoUserId: string, targetView?: ActiveView) => {
-    try {
-      const res = await api.demoLogin(demoUserId);
-      handleAuthenticated(res);
-      if (targetView) setActiveView(targetView);
-    } catch {
-      openAuthModal('login');
-    }
-  };
-
-  const handleSignOut = () => {
-    setAuthToken(null);
-    setUser(null);
-    setWallet(null);
-    setActiveView('publications');
-    setRefreshTrigger((prev) => prev + 1);
-  };
-
-  const handleWalletUpdated = (nextWallet: WalletSummary) => {
-    setWallet(nextWallet);
-    setRefreshTrigger((prev) => prev + 1);
-  };
+function Layout() {
+  const { theme, toggle } = useTheme();
+  const { pathname } = useLocation();
+  useEffect(() => window.scrollTo(0, 0), [pathname]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF8F3] dark:bg-[#070E1D] text-[#111827] dark:text-[#F1F5F9] transition-colors">
-      <TopBar
-        activeView={activeView}
-        onNavigate={setActiveView}
-        user={user}
-        wallet={wallet}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onOpenBuyCredits={() => {
-          if (!user) {
-            openAuthModal('login');
-          } else {
-            setBuyCreditsOpen(true);
-          }
-        }}
-        onOpenAuth={() => openAuthModal('login')}
-        onOpenRegister={(role) => openAuthModal('register', undefined, role ?? 'reader')}
-        onSignOut={handleSignOut}
-      />
-
-      {/* Mobile Navigation Bar */}
-      <nav
-        aria-label="Mobile workspace navigation"
-        className="md:hidden bg-white dark:bg-[#0E192E] border-b border-[#E5E0D5] dark:border-[#1E2E4A] px-3 py-2 flex flex-wrap items-center gap-1.5 transition-colors"
-      >
-        {(
-          [
-            { id: 'publications', label: 'Publications' },
-            { id: 'wallet', label: 'Wallet' },
-            { id: 'referrals', label: 'Refer & Earn' },
-            { id: 'creator', label: 'Creator' },
-            { id: 'admin', label: 'Admin' },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setActiveView(item.id)}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded-md whitespace-nowrap cursor-pointer ${
-              activeView === item.id
-                ? 'bg-[#0B1933] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#0B1933]'
-                : 'text-[#4B5563] dark:text-[#CBD5E1] bg-[#FAF8F3] dark:bg-[#13223D]'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
-
-      <main className="flex-1">
-        {loadingCatalog && articles.length === 0 ? (
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-16 text-center text-sm text-[#6B7280] dark:text-[#94A3B8]">
-            Loading MMS PLUS publications...
-          </div>
-        ) : activeView === 'publications' ? (
-          <CatalogView
-            articles={articles}
-            creditValueNaira={creditValueNaira}
-            user={user}
-            wallet={wallet}
-            pendingInvite={pendingInvite}
-            onSelectArticle={(id) => setSelectedArticleId(id)}
-            onOpenBuyCredits={() => {
-              if (!user) {
-                openAuthModal('login');
-              } else {
-                setBuyCreditsOpen(true);
-              }
-            }}
-            onOpenAuth={openAuthModal}
-            onOpenWallet={() => setActiveView('wallet')}
-            onOpenStudio={() => setActiveView('creator')}
-            onSignOut={handleSignOut}
-            onQuickSwitchDemo={(id) => handleQuickDemoLogin(id)}
-          />
-        ) : activeView === 'wallet' ? (
-          <ReaderDashboard
-            user={user}
-            wallet={wallet}
-            onWalletUpdated={handleWalletUpdated}
-            onOpenBuyCredits={() => setBuyCreditsOpen(true)}
-            onOpenAuth={() => openAuthModal('register', undefined, 'reader')}
-            onSelectArticle={(id) => setSelectedArticleId(id)}
-            refreshTrigger={refreshTrigger}
-          />
-        ) : activeView === 'referrals' ? (
-          <ReferralView
-            user={user}
-            creditValueNaira={creditValueNaira}
-            referrerBonusCredits={referrerBonusCredits}
-            referredWelcomeCredits={referredWelcomeCredits}
-            onOpenAuth={openAuthModal}
-            onQuickSwitchReader={() => handleQuickDemoLogin('usr-reader-active', 'referrals')}
-            refreshTrigger={refreshTrigger}
-          />
-        ) : activeView === 'creator' ? (
-          <CreatorDashboard
-            user={user}
-            onOpenAuth={() => openAuthModal('register', undefined, 'publisher')}
-            onQuickSwitchCreator={() => handleQuickDemoLogin('usr-creator-chidi', 'creator')}
-            onQuickSwitchPublisher={() => handleQuickDemoLogin('usr-publisher-lagos', 'creator')}
-            onArticlePublished={() => setRefreshTrigger((prev) => prev + 1)}
-          />
-        ) : (
-          <AdminDashboard
-            user={user}
-            onOpenAuth={() => openAuthModal('login')}
-            onQuickSwitchAdmin={() => handleQuickDemoLogin('usr-admin-ngozi', 'admin')}
-            onSettingsChanged={() => setRefreshTrigger((prev) => prev + 1)}
-          />
-        )}
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded focus:bg-white focus:px-3 focus:py-2">
+        Skip to content
+      </a>
+      <TopBar theme={theme} onToggleTheme={toggle} />
+      <VerifyEmailBanner />
+      <main id="main" className="flex-1">
+        <Suspense fallback={<Page><Spinner /></Page>}>
+          <Outlet />
+        </Suspense>
       </main>
-
-      <footer className="bg-[#0B1933] dark:bg-[#050B16] text-[#D6CEBE] border-t border-[#D4AF37]/30 py-6 transition-colors">
-        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-serif font-bold text-[#F5D061]">MMS PLUS</span>
-            <span aria-hidden="true">·</span>
-            <span>Read. Engage. Monetize</span>
-            <span aria-hidden="true">·</span>
-            <a
-              href={OFFICIAL_DOMAIN}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-mono text-[#99F6E4] hover:text-white underline underline-offset-2"
-            >
-              {OFFICIAL_DOMAIN}
-            </a>
-          </div>
-          <div>80% Creator Share · 20% Platform Commission</div>
-        </div>
-      </footer>
-
-      <ArticleReaderModal
-        articleId={selectedArticleId}
-        onClose={() => setSelectedArticleId(null)}
-        user={user}
-        wallet={wallet}
-        onWalletUpdated={handleWalletUpdated}
-        onArticleUnlocked={() => setRefreshTrigger((prev) => prev + 1)}
-        onOpenBuyCredits={() => {
-          if (!user) {
-            openAuthModal('login');
-          } else {
-            setBuyCreditsOpen(true);
-          }
-        }}
-        onOpenAuth={() => openAuthModal('login')}
-      />
-
-      <BuyCreditsModal
-        isOpen={buyCreditsOpen}
-        onClose={() => setBuyCreditsOpen(false)}
-        packages={packages}
-        creditValueNaira={creditValueNaira}
-        wallet={wallet}
-        onWalletUpdated={handleWalletUpdated}
-        onNeedAuth={() => openAuthModal('login')}
-      />
-
-      <AuthModal
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={handleAuthenticated}
-        defaultTab={authModalTab}
-        defaultRole={authDefaultRole}
-        initialReferralCode={authPrefillRef}
-      />
+      <Footer />
+      <AuthModal />
+      <BuyCreditsModal />
     </div>
+  );
+}
+
+function RequireAuth({ roles }: { roles?: UserRole[] }) {
+  const { user, loading, openAuth } = useSession();
+  if (loading) return <Page><Spinner /></Page>;
+  if (!user) {
+    return (
+      <Page narrow>
+        <EmptyState title="Please sign in" action={<Button onClick={() => openAuth('login')}>Sign in</Button>}>
+          You need an MMS PLUS account to see this page.
+        </EmptyState>
+      </Page>
+    );
+  }
+  if (roles && !roles.includes(user.role)) {
+    return (
+      <Page narrow>
+        <EmptyState
+          title={roles.includes('admin') && roles.length === 1 ? 'Admins only' : 'For creators and publishers'}
+          action={!isPublisherRole(user.role) && roles.includes('creator') ? <Link to="/account" className="text-sm font-semibold underline">Account settings</Link> : undefined}
+        >
+          {roles.length === 1 ? 'This area is for the MMS PLUS team.' : 'Sign up as a creator or publisher to write for MMS PLUS. Ask the team to switch an existing reader account.'}
+        </EmptyState>
+      </Page>
+    );
+  }
+  return <Outlet />;
+}
+
+function VerifyEmailBanner() {
+  const { user } = useSession();
+  const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  if (!user || user.emailVerified) return null;
+  const resend = async () => {
+    setState('sending');
+    try {
+      await api.resendVerification();
+      setState('sent');
+    } catch {
+      setState('error');
+    }
+  };
+  return (
+    <div className="bg-[#FFFBEB] dark:bg-[#422006] border-b border-[#FDE68A] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs sm:text-sm">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+        <span>Please confirm your email address ({user.email}). We sent you a link.</span>
+        {state === 'sent' ? (
+          <span className="font-semibold">New link sent. Check your inbox.</span>
+        ) : (
+          <button type="button" onClick={resend} disabled={state === 'sending'} className="font-semibold underline cursor-pointer disabled:opacity-60">
+            {state === 'error' ? 'Couldn’t send. Try again' : state === 'sending' ? 'Sending…' : 'Resend email'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className="bg-[#0B1933] dark:bg-[#050B16] text-[#D6CEBE] border-t border-[#D4AF37]/30 py-6">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-serif font-bold text-[#F5D061]">MMS PLUS</span>
+          <span aria-hidden="true">·</span>
+          <span>Read. Engage. Monetize</span>
+          <span aria-hidden="true">·</span>
+          <a href={OFFICIAL_DOMAIN} className="font-mono text-[#99F6E4] hover:text-white underline underline-offset-2">
+            {OFFICIAL_DOMAIN.replace(/^https?:\/\//, '')}
+          </a>
+        </div>
+        <div>80% to creators · 20% platform · Payments by Paystack</div>
+      </div>
+    </footer>
+  );
+}
+
+function NotFound() {
+  return (
+    <Page narrow>
+      <EmptyState title="Page not found" action={<Link to="/" className="text-sm font-semibold underline">Back to publications</Link>}>
+        The link may be broken or the page may have moved.
+      </EmptyState>
+    </Page>
   );
 }

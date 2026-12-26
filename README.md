@@ -1,20 +1,88 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# MMS PLUS
 
-# Run and deploy your AI Studio app
+Pay-per-read publishing for maritime, trade and business intelligence. Readers top up a prepaid credit wallet (1 credit = ₦10) and unlock stories one at a time. Writers keep 80% of every paid read and are paid out every Thursday; the platform keeps 20%.
 
-This contains everything you need to run your app locally.
+- **Readers:** buy credits with Paystack, unlock stories, save them, comment, refer friends for bonus credits, and ask for a refund if a story is broken.
+- **Creators and publishers:** write in Markdown with image uploads, save drafts, submit for review, track earnings and request payouts to a Nigerian bank account.
+- **Admins:** review stories, pay or reject payouts, decide refund requests, manage users, pricing, credit packages and fraud alerts, run reports with CSV exports, and read the audit log.
 
-View your app in AI Studio: https://ai.studio/apps/063c5742-d4b8-41f0-98c4-9e9a36893cde
+## How it is built
 
-## Run Locally
+| Part | What it uses |
+| --- | --- |
+| Front end | React 19, React Router, Tailwind CSS 4, built with Vite |
+| API | Express 5, deployed to Vercel as one function |
+| Database | Postgres: Neon in production, PGlite on your machine and in tests |
+| Payments and payouts | Paystack (checkout, webhooks, bank account check, transfers) |
+| Email | Resend |
+| Image uploads | Vercel Blob |
+| Scheduled jobs | Vercel Schedules (Thursday payouts, daily clean-up) |
 
-**Prerequisites:**  Node.js
+Money is stored as whole kobo and every balance change is written to a ledger inside a database transaction, so a credit can't be spent twice and a payout can't be paid twice. Sessions are signed, httpOnly cookies. Every admin action is written to the audit log.
 
+```
+server/        Express app: routes/, services/, db/ (migrations), seed/ (demo data)
+src/           React app: pages/, components/, lib/ (API client, session, formatting)
+scripts/       migrate, seed, create-admin, and the Vercel build
+tests/         API tests that run against an in-memory database and a fake Paystack
+```
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Run it locally
+
+You need Node.js 22.12 or newer.
+
+```bash
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. The first run creates a local database in `data/pglite`, adds demo users and stories, and prints the demo logins and password in the terminal. To start over, stop the server and delete `data/pglite`.
+
+Without keys, nothing is sent anywhere: buying credits is switched off, emails are printed in the terminal, and writers paste image links instead of uploading. To try real payments, copy `.env.example` to `.env.local` and add a Paystack **test** secret key.
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | API and front end with hot reload |
+| `npm test` | API and wallet tests |
+| `npm run lint` | Type-check everything |
+| `npm run build` | Build the front end into `dist/` |
+| `npm run db:migrate` | Apply database migrations to `DATABASE_URL` |
+| `npm run db:seed` | Add demo data (refuses to run against production) |
+| `npm run admin:create` | Create an admin or promote an existing user |
+
+## Deploy on Vercel
+
+The project deploys as static files plus one Node function for `/api`, using `npm run vercel-build` (set in `vercel.json`). Each build applies any new database migrations before the new version goes live.
+
+1. **Import the repository** into Vercel. Leave the framework preset as "Other"; `vercel.json` sets the build.
+2. **Add a Neon database** from the Vercel Marketplace (Storage → Neon) and connect it to the project. This sets `DATABASE_URL`.
+3. **Add a Blob store** (Storage → Blob) for image uploads. This sets `BLOB_READ_WRITE_TOKEN`.
+4. **Set environment variables** (see `.env.example` for all of them):
+   - `SESSION_SECRET`: `openssl rand -base64 48`
+   - `CRON_SECRET`: `openssl rand -hex 24`
+   - `PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`
+   - `APP_URL`: your public address, for example `https://www.mmsplus.online`
+   - For a Preview with demo data only: `SEED_DEMO_DATA=true`, `ENABLE_DEMO_LOGIN=true`, `DEMO_PASSWORD`
+5. **Deploy**, then create your admin account against the production database:
+   ```bash
+   DATABASE_URL="<production connection string>" npm run admin:create
+   ```
+6. **Set up Paystack** (Settings → API Keys & Webhooks):
+   - Webhook URL: `https://<your-domain>/api/webhooks/paystack`
+   - For automatic Thursday payouts, turn off the OTP for transfers (Settings → Preferences), then switch on automatic payouts in Admin → Pricing & settings. Until then, payouts wait in Admin → Payouts for you to pay by hand and mark as paid.
+7. **Verify your sending domain in Resend** and use it in `EMAIL_FROM`.
+
+### Scheduled jobs
+
+Two schedules are defined in the build output and run in Lagos time:
+
+| Job | When | What it does |
+| --- | --- | --- |
+| `thursday-payouts` | Thursdays 10:00 | Moves this week's payout requests into the queue and, if automatic payouts are on, sends them through Paystack |
+| `maintenance` | Daily 03:30 | Expires abandoned checkouts and clears old rate-limit, token and webhook records |
+
+Both call `/api/cron/*` with `Authorization: Bearer $CRON_SECRET` and are safe to run twice. New schedules start switched off in Preview deployments; turn them on in the project's Schedules tab if you want to test them there.
+
+## Self-hosting
+
+`npm start` runs the same app on any Node server. Set `DATABASE_URL`, `SESSION_SECRET` and `APP_URL`, run `npm run build` first (it applies migrations itself when it starts), and call the two `/api/cron/*` jobs from your own scheduler.
