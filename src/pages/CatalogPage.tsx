@@ -217,6 +217,19 @@ export function CatalogPage() {
                   </div>
                 ))}
               </div>
+            ) : articles.length === 0 && browsing ? (
+              <EmptyState
+                title="The first stories are on their way"
+                action={
+                  !user || user.role === 'reader' ? (
+                    <Button variant="secondary" onClick={() => openAuth('register', 'creator')}>
+                      Apply to write
+                    </Button>
+                  ) : undefined
+                }
+              >
+                Editors review every story before it goes live. Check back soon, or write for MMS PLUS and be among the first published.
+              </EmptyState>
             ) : articles.length === 0 ? (
               <EmptyState
                 title={q ? `Nothing found for “${q}”` : following ? 'Nothing new from writers you follow' : 'No stories here yet'}
@@ -314,7 +327,11 @@ function Hero({ total }: { total: number | null }) {
             </p>
           )}
           <dl className="mt-12 grid grid-cols-3 max-w-md border-t border-line dark:border-white/12 pt-6">
-            <HeroStat label="Stories published" value={total !== null ? String(total) : '—'} />
+            {total ? (
+              <HeroStat label="Stories published" value={String(total)} />
+            ) : (
+              <HeroStat label="Stories from" value={settings && minCredits !== null ? naira(minCredits * settings.creditValueNaira) : '—'} />
+            )}
             <HeroStat label="To the writer" value="80%" />
             <HeroStat label="Writer payouts" value={settings?.withdrawalDay ?? 'Thursday'} small />
           </dl>
