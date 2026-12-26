@@ -1,0 +1,8 @@
+{
+  "name": "Remix MMS PLUS",
+  "description": "Prepaid digital reading ecosystem with reader credit wallet, pay-per-read unlocking, and 80/20 creator revenue sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
