@@ -1,0 +1,318 @@
+import crypto from 'node:crypto';
+import { Router, type Response } from 'express';
+import { z } from 'zod';
+import { normalizeReferralCode, normalizeSignupRole, validateReferralAttribution } from '../../src/lib/walletEngine.ts';
+import type { UserProfile, UserRole, UserStatus } from '../../src/types/mms.ts';
+import {
+  type AuthedRequest,
+  clearSessionCookie,
+  hashPassword,
+  requireAuth,
+  setSessionCookie,
+  signSessionToken,
+  verifyPassword,
+} from '../auth.ts';
+import type { AppContext } from '../context.ts';
+import type { Queryable } from '../db/index.ts';
+import { isUniqueViolation } from '../db/index.ts';
+import { HttpError, clientIp, hashIp, makeId, makeRef, parse, randomToken, sha256 } from '../http.ts';
+import { rateLimit, recordFraudSignals } from '../services/guards.ts';
+import { getSettings } from '../services/settings.ts';
+import { ensureWallet, getWalletSummary, grantPromoCredits } from '../services/wallet.ts';
+
+export interface UserRow {
+  id: string;
+  name: string;
+  email: string;
+  password_hash: string;
+  role: UserRole;
+  status: UserStatus;
+  bio: string;
+  avatar_url: string | null;
+  referral_code: string;
+  referred_by_user_id: string | null;
+  email_verified_at: string | null;
+  session_version: number;
+  signup_ip_hash: string | null;
+  created_at: string;
+}
+
+export function toUserDto(u: UserRow): UserProfile {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    status: u.status,
+    bio: u.bio,
+    avatarUrl: u.avatar_url,
+    referralCode: u.referral_code,
+    referredByUserId: u.referred_by_user_id,
+    emailVerified: Boolean(u.email_verified_at),
+    createdAt: u.created_at,
+  };
+}
+
+/** Readable, unique invite code such as MMS-AMAKA4F2. */
+export function generateReferralCode(name: string, seed: string): string {
+  const alpha = name.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 5) || 'READER';
+  const suffix = crypto.createHash('sha256').update(seed).digest('hex').slice(0, 4).toUpperCase();
+  return `MMS-${alpha}${suffix}`;
+}
+
+const EMAIL_TOKEN_TTL = { verify_email: 48 * 60 * 60 * 1000, reset_password: 60 * 60 * 1000 };
+
+export async function issueEmailToken(q: Queryable, userId: string, purpose: 'verify_email' | 'reset_password'): Promise<string> {
+  const token = randomToken();
+  // Older unused tokens for the same purpose stop working.
+  await q.query('UPDATE email_tokens SET used_at = now() WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL', [userId, purpose]);
+  await q.query(
+    'INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)',
+    [makeId('tok'), userId, purpose, sha256(token), new Date(Date.now() + EMAIL_TOKEN_TTL[purpose]).toISOString()]
+  );
+  return token;
+}
+
+async function consumeEmailToken(q: Queryable, token: string, purpose: 'verify_email' | 'reset_password'): Promise<string> {
+  const row = await q.one<{ id: string; user_id: string }>(
+    `UPDATE email_tokens SET used_at = now()
+     WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now()
+     RETURNING id, user_id`,
+    [sha256(token), purpose]
+  );
+  if (!row) throw new HttpError(400, 'This link is invalid or has expired. Request a new one.');
+  return row.user_id;
+}
+
+export async function sendVerificationEmail(ctx: AppContext, user: { id: string; name: string; email: string }) {
+  const token = await issueEmailToken(ctx.db, user.id, 'verify_email');
+  await ctx.email.send(user.email, {
+    template: 'verify_email',
+    name: user.name,
+    link: `${ctx.config.appUrl}/verify-email?token=${encodeURIComponent(token)}`,
+  });
+}
+
+const password = z.string().min(8, 'Password must be at least 8 characters.').max(200);
+const email = z.string().trim().toLowerCase().pipe(z.email('Please enter a valid email address.'));
+
+const registerSchema = z.object({
+  name: z.string().trim().min(2, 'Please enter your full name (at least 2 characters).').max(120),
+  email,
+  password,
+  role: z.string().optional(),
+  referralCode: z.string().max(40).optional(),
+});
+
+const loginSchema = z.object({ email, password: z.string().min(1, 'Password is required.').max(200) });
+
+/** Personas available only when ENABLE_DEMO_LOGIN=true (local and preview). Admin is never one of them. */
+export const DEMO_PERSONA_IDS = ['usr-reader-active', 'usr-reader-zero', 'usr-publisher-lagos', 'usr-creator-chidi'];
+
+export function createAuthRouter(ctx: AppContext): Router {
+  const router = Router();
+  const secure = ctx.config.appUrl.startsWith('https://');
+
+  const startSession = async (res: Response, user: UserRow) => {
+    setSessionCookie(res, signSessionToken(user.id, user.session_version, ctx.config.sessionSecret), secure);
+    await ctx.db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
+    return { user: toUserDto(user), wallet: await getWalletSummary(ctx.db, user.id) };
+  };
+
+  router.post('/register', async (req, res) => {
+    const ipHash = hashIp(clientIp(req), ctx.config.ipHashSalt);
+    await rateLimit(ctx.db, `register:${ipHash}`, 5, 60 * 60);
+    const body = parse(registerSchema, req.body);
+    const role = normalizeSignupRole(body.role);
+    const userId = makeId('usr');
+
+    const refCode = body.referralCode?.trim() ? normalizeReferralCode(body.referralCode) : '';
+    let referrer: { id: string; name: string; email: string; referral_code: string; signup_ip_hash: string | null } | undefined;
+    if (refCode) {
+      referrer = await ctx.db.one(
+        "SELECT id, name, email, referral_code, signup_ip_hash FROM users WHERE referral_code = $1 AND status = 'active'",
+        [refCode]
+      );
+      const check = validateReferralAttribution({
+        referrerUserId: referrer?.id ?? null,
+        referrerEmail: referrer?.email ?? null,
+        newUserId: userId,
+        newUserEmail: body.email,
+      });
+      if (!check.valid) throw new HttpError(400, check.reason ?? 'Invalid referral code.');
+    }
+
+    const passHash = await hashPassword(body.password);
+    let user: UserRow;
+    try {
+      user = await ctx.db.tx(async (q) => {
+        const settings = await getSettings(q);
+        const row = (await q.one<UserRow>(
+          `INSERT INTO users (id, name, email, password_hash, role, referral_code, referred_by_user_id, signup_ip_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [userId, body.name, body.email, passHash, role, generateReferralCode(body.name, userId), referrer?.id ?? null, ipHash]
+        ))!;
+        await ensureWallet(q, userId);
+        if (referrer) {
+          const welcome = settings.referredWelcomeCredits;
+          await q.query(
+            `INSERT INTO referrals (id, referral_ref, referrer_user_id, referred_user_id, referral_code, referred_bonus_credits, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending_purchase')`,
+            [makeId('ref'), makeRef('MMS-REF'), referrer.id, userId, referrer.referral_code, welcome]
+          );
+          if (welcome > 0) {
+            await grantPromoCredits(q, userId, welcome, `Referral welcome bonus via ${referrer.name} (${referrer.referral_code})`, {
+              reference: makeRef('MMS-REFL'),
+            });
+          }
+          await recordFraudSignals(q, userId, referrer.referral_code, {
+            referralFromSameNetwork: Boolean(referrer.signup_ip_hash && referrer.signup_ip_hash === ipHash),
+          });
+        }
+        return row;
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new HttpError(409, 'An account with this email already exists. Try signing in.');
+      throw err;
+    }
+
+    await sendVerificationEmail(ctx, user);
+    res.status(201).json(await startSession(res, user));
+  });
+
+  router.post('/login', async (req, res) => {
+    const body = parse(loginSchema, req.body);
+    const ipHash = hashIp(clientIp(req), ctx.config.ipHashSalt);
+    await rateLimit(ctx.db, `login-ip:${ipHash}`, 20, 15 * 60);
+    await rateLimit(ctx.db, `login-email:${body.email}`, 8, 15 * 60);
+
+    const user = await ctx.db.one<UserRow>('SELECT * FROM users WHERE email = $1', [body.email]);
+    // Hash even when the user is missing, so response time does not reveal which emails exist.
+    const ok = user ? await verifyPassword(body.password, user.password_hash) : (await hashPassword(body.password), false);
+    if (!user || !ok) throw new HttpError(401, 'Incorrect email or password.');
+    if (user.status === 'suspended') {
+      throw new HttpError(403, 'This account has been suspended. Contact MMS PLUS support.', { suspended: true });
+    }
+    res.json(await startSession(res, user));
+  });
+
+  router.post('/logout', async (req: AuthedRequest, res) => {
+    clearSessionCookie(res, secure);
+    res.json({ ok: true });
+  });
+
+  /** Signs out every device by invalidating all existing session cookies. */
+  router.post('/logout-all', requireAuth, async (req: AuthedRequest, res) => {
+    await ctx.db.query('UPDATE users SET session_version = session_version + 1 WHERE id = $1', [req.authUser!.id]);
+    clearSessionCookie(res, secure);
+    res.json({ ok: true });
+  });
+
+  router.post('/demo-login', async (req, res) => {
+    if (!ctx.config.demoLoginEnabled) throw new HttpError(404, 'Not found.');
+    const { demoUserId } = parse(z.object({ demoUserId: z.string() }), req.body);
+    if (!DEMO_PERSONA_IDS.includes(demoUserId)) throw new HttpError(400, 'Unknown demo persona.');
+    const user = await ctx.db.one<UserRow>('SELECT * FROM users WHERE id = $1', [demoUserId]);
+    if (!user) throw new HttpError(404, 'Demo data is not loaded. Run npm run db:seed.');
+    res.json(await startSession(res, user));
+  });
+
+  router.get('/me', async (req: AuthedRequest, res) => {
+    if (!req.authUser) {
+      res.json({ user: null, wallet: null });
+      return;
+    }
+    const user = (await ctx.db.one<UserRow>('SELECT * FROM users WHERE id = $1', [req.authUser.id]))!;
+    res.json({ user: toUserDto(user), wallet: await getWalletSummary(ctx.db, user.id) });
+  });
+
+  router.post('/verify-email', async (req, res) => {
+    const { token } = parse(z.object({ token: z.string().min(10).max(200) }), req.body);
+    const userId = await consumeEmailToken(ctx.db, token, 'verify_email');
+    await ctx.db.query('UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1', [userId]);
+    res.json({ ok: true });
+  });
+
+  router.post('/resend-verification', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.emailVerified) {
+      res.json({ ok: true, alreadyVerified: true });
+      return;
+    }
+    await rateLimit(ctx.db, `verify-resend:${user.id}`, 3, 60 * 60);
+    await sendVerificationEmail(ctx, user);
+    res.json({ ok: true });
+  });
+
+  router.post('/forgot-password', async (req, res) => {
+    const { email: addr } = parse(z.object({ email }), req.body);
+    const ipHash = hashIp(clientIp(req), ctx.config.ipHashSalt);
+    await rateLimit(ctx.db, `forgot-ip:${ipHash}`, 10, 60 * 60);
+    await rateLimit(ctx.db, `forgot-email:${addr}`, 3, 60 * 60);
+    const user = await ctx.db.one<UserRow>("SELECT * FROM users WHERE email = $1 AND status = 'active'", [addr]);
+    if (user) {
+      const token = await issueEmailToken(ctx.db, user.id, 'reset_password');
+      await ctx.email.send(user.email, {
+        template: 'reset_password',
+        name: user.name,
+        link: `${ctx.config.appUrl}/reset-password?token=${encodeURIComponent(token)}`,
+      });
+    }
+    // Same answer whether or not the account exists.
+    res.json({ ok: true, message: 'If an account uses that email, a reset link is on its way.' });
+  });
+
+  router.post('/reset-password', async (req, res) => {
+    const body = parse(z.object({ token: z.string().min(10).max(200), password }), req.body);
+    const passHash = await hashPassword(body.password);
+    await ctx.db.tx(async (q) => {
+      const userId = await consumeEmailToken(q, body.token, 'reset_password');
+      // Changing the password signs out every existing session; proving inbox access verifies the email.
+      await q.query(
+        `UPDATE users SET password_hash = $1, session_version = session_version + 1,
+           email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $2`,
+        [passHash, userId]
+      );
+    });
+    clearSessionCookie(res, secure);
+    res.json({ ok: true, message: 'Password updated. Please sign in with your new password.' });
+  });
+
+  router.post('/change-password', requireAuth, async (req: AuthedRequest, res) => {
+    const body = parse(z.object({ currentPassword: z.string().min(1), newPassword: password }), req.body);
+    const user = (await ctx.db.one<UserRow>('SELECT * FROM users WHERE id = $1', [req.authUser!.id]))!;
+    if (!(await verifyPassword(body.currentPassword, user.password_hash))) {
+      throw new HttpError(400, 'Your current password is not correct.');
+    }
+    const updated = (await ctx.db.one<UserRow>(
+      'UPDATE users SET password_hash = $1, session_version = session_version + 1 WHERE id = $2 RETURNING *',
+      [await hashPassword(body.newPassword), user.id]
+    ))!;
+    // Keep this device signed in with a fresh session; others are signed out.
+    res.json(await startSession(res, updated));
+  });
+
+  router.patch('/profile', requireAuth, async (req: AuthedRequest, res) => {
+    const body = parse(
+      z.object({
+        name: z.string().trim().min(2).max(120).optional(),
+        bio: z.string().trim().max(600).optional(),
+        avatarUrl: z.union([z.url().max(500), z.literal(''), z.null()]).optional(),
+      }),
+      req.body
+    );
+    const user = (await ctx.db.one<UserRow>(
+      `UPDATE users SET name = COALESCE($1, name), bio = COALESCE($2, bio),
+         avatar_url = CASE WHEN $3::boolean THEN NULLIF($4, '') ELSE avatar_url END
+       WHERE id = $5 RETURNING *`,
+      [body.name ?? null, body.bio ?? null, body.avatarUrl !== undefined, body.avatarUrl ?? '', req.authUser!.id]
+    ))!;
+    if (body.name) {
+      // Keep the denormalised byline on the author's articles in step.
+      await ctx.db.query('UPDATE articles SET author_name = $1 WHERE author_id = $2', [body.name, user.id]);
+    }
+    res.json({ user: toUserDto(user) });
+  });
+
+  return router;
+}

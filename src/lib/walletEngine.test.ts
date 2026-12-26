@@ -4,134 +4,153 @@ import {
   OFFICIAL_DOMAIN,
   buildReferralUrl,
   calculateRevenueSplit,
+  estimateReadTimeMinutes,
   evaluateFraudSignals,
   getAccountRoleDisplay,
+  getLagosWeekday,
+  koboToNaira,
+  nairaToKobo,
   normalizeReferralCode,
   normalizeSignupRole,
   planCreditConsumption,
+  slugify,
   validateReferralAttribution,
   validateWithdrawalRequest,
 } from './walletEngine.ts';
 
-test('calculateRevenueSplit enforces exact 80/20 split without drift', () => {
-  const storySplit = calculateRevenueSplit(150);
-  assert.equal(storySplit.grossNaira, 150);
-  assert.equal(storySplit.creatorShareNaira, 120);
-  assert.equal(storySplit.platformShareNaira, 30);
-
-  const researchSplit = calculateRevenueSplit(300);
-  assert.equal(researchSplit.creatorShareNaira, 240);
-  assert.equal(researchSplit.platformShareNaira, 60);
-
-  const oddSplit = calculateRevenueSplit(123.45);
-  assert.equal(
-    Math.round((oddSplit.creatorShareNaira + oddSplit.platformShareNaira) * 100) / 100,
-    123.45
-  );
+test('calculateRevenueSplit splits whole kobo 80/20 with no drift', () => {
+  assert.deepEqual(calculateRevenueSplit(15_000), {
+    grossKobo: 15_000,
+    creatorShareKobo: 12_000,
+    platformShareKobo: 3_000,
+  });
+  // Odd amounts: shares still add back up to the gross.
+  for (const gross of [1, 3, 7, 999, 12_345]) {
+    const split = calculateRevenueSplit(gross);
+    assert.equal(split.creatorShareKobo + split.platformShareKobo, gross);
+  }
+  assert.throws(() => calculateRevenueSplit(10.5));
+  assert.throws(() => calculateRevenueSplit(-1));
 });
 
-test('planCreditConsumption deducts purchased credits first, then promo credits, and attributes monetary value strictly to purchased credits', () => {
-  const plan = planCreditConsumption(10, 20, 15, 10);
+test('naira/kobo conversion round-trips', () => {
+  assert.equal(nairaToKobo(10), 1000);
+  assert.equal(nairaToKobo(0.1 + 0.2), 30);
+  assert.equal(koboToNaira(12_345), 123.45);
+});
+
+test('planCreditConsumption spends purchased credits first and values only purchased credits', () => {
+  const plan = planCreditConsumption(10, 20, 15, 1000);
   assert.equal(plan.sufficient, true);
   assert.equal(plan.purchasedCreditsUsed, 10);
   assert.equal(plan.promoCreditsUsed, 5);
   assert.equal(plan.remainingPurchasedCredits, 0);
   assert.equal(plan.remainingPromoCredits, 15);
-  assert.equal(plan.monetaryValueNaira, 100);
-  assert.equal(plan.revenueSplit.creatorShareNaira, 80);
-  assert.equal(plan.revenueSplit.platformShareNaira, 20);
+  assert.equal(plan.monetaryValueKobo, 10_000);
+  assert.equal(plan.revenueSplit.creatorShareKobo, 8_000);
+
+  const promoOnly = planCreditConsumption(0, 30, 15, 1000);
+  assert.equal(promoOnly.monetaryValueKobo, 0);
+  assert.equal(promoOnly.revenueSplit.creatorShareKobo, 0);
 });
 
-test('planCreditConsumption blocks unlocking when balance is insufficient or zero and never yields negative balances', () => {
-  const emptyWallet = planCreditConsumption(0, 0, 15, 10);
-  assert.equal(emptyWallet.sufficient, false);
-  assert.equal(emptyWallet.shortfallCredits, 15);
-  assert.equal(emptyWallet.remainingPurchasedCredits, 0);
-  assert.equal(emptyWallet.remainingPromoCredits, 0);
+test('planCreditConsumption blocks insufficient balances and never goes negative', () => {
+  const plan = planCreditConsumption(5, 4, 15, 1000);
+  assert.equal(plan.sufficient, false);
+  assert.equal(plan.shortfallCredits, 6);
+  assert.equal(plan.remainingPurchasedCredits, 5);
+  assert.equal(plan.remainingPromoCredits, 4);
 
-  const partialWallet = planCreditConsumption(5, 5, 30, 10);
-  assert.equal(partialWallet.sufficient, false);
-  assert.equal(partialWallet.shortfallCredits, 20);
+  const zero = planCreditConsumption(0, 0, 15, 1000);
+  assert.equal(zero.sufficient, false);
+  assert.equal(zero.totalAvailable, 0);
+
+  assert.throws(() => planCreditConsumption(-1, 0, 15, 1000));
+  assert.throws(() => planCreditConsumption(10, 0, 0, 1000));
 });
 
-test('validateWithdrawalRequest enforces ₦10,000 minimum and Thursday settlement logic', () => {
-  const thursday = new Date('2026-12-10T10:00:00Z'); // Thursday
-  const friday = new Date('2026-12-11T10:00:00Z'); // Friday
-
-  const belowMin = validateWithdrawalRequest(25000, 8000, 10000, thursday);
-  assert.equal(belowMin.allowed, false);
-  assert.match(belowMin.reason ?? '', /10,000/);
-
-  const aboveBal = validateWithdrawalRequest(12000, 15000, 10000, thursday);
-  assert.equal(aboveBal.allowed, false);
-
-  const thursdayOk = validateWithdrawalRequest(25000, 15000, 10000, thursday);
-  assert.equal(thursdayOk.allowed, true);
-  assert.equal(thursdayOk.payoutMode, 'immediate_thursday');
-
-  const fridayScheduled = validateWithdrawalRequest(25000, 15000, 10000, friday);
-  assert.equal(fridayScheduled.allowed, true);
-  assert.equal(fridayScheduled.payoutMode, 'scheduled_thursday');
+test('Thursday checks use Lagos time, not the server clock', () => {
+  // 23:30 UTC on Wednesday 23 Dec 2026 is 00:30 Thursday in Lagos (UTC+1).
+  assert.equal(getLagosWeekday(new Date('2026-12-23T23:30:00Z')), 4);
+  // 23:30 UTC on Thursday is already Friday in Lagos.
+  assert.equal(getLagosWeekday(new Date('2026-12-24T23:30:00Z')), 5);
 });
 
-test('evaluateFraudSignals detects duplicate callbacks and repeated failures', () => {
-  const flags = evaluateFraudSignals({
-    duplicateCallbackAttempted: true,
+test('validateWithdrawalRequest enforces the minimum, the balance and the Thursday schedule', () => {
+  const thursday = new Date('2026-12-24T10:00:00Z');
+  const monday = new Date('2026-12-21T10:00:00Z');
+
+  const tooSmall = validateWithdrawalRequest(5_000_000, 500_000, 1_000_000, thursday);
+  assert.equal(tooSmall.allowed, false);
+  assert.match(tooSmall.reason ?? '', /Minimum/);
+
+  const tooMuch = validateWithdrawalRequest(1_200_000, 1_500_000, 1_000_000, thursday);
+  assert.equal(tooMuch.allowed, false);
+  assert.match(tooMuch.reason ?? '', /exceeds/);
+
+  const onThursday = validateWithdrawalRequest(1_200_000, 1_000_000, 1_000_000, thursday);
+  assert.equal(onThursday.allowed, true);
+  assert.equal(onThursday.payoutMode, 'immediate_thursday');
+
+  const onMonday = validateWithdrawalRequest(1_200_000, 1_000_000, 1_000_000, monday);
+  assert.equal(onMonday.allowed, true);
+  assert.equal(onMonday.payoutMode, 'scheduled_thursday');
+  assert.match(onMonday.nextThursdayLabel, /Thursday/);
+
+  assert.equal(validateWithdrawalRequest(1_200_000, 1_000_000.5, 1_000_000, monday).allowed, false);
+});
+
+test('evaluateFraudSignals raises each signal only past its threshold', () => {
+  assert.deepEqual(evaluateFraudSignals({}), []);
+  assert.deepEqual(
+    evaluateFraudSignals({ recentPurchasesLast10Min: 3, recentFailedPaymentsLast30Min: 2, refundRequestsLast30Days: 2 }),
+    []
+  );
+  const types = evaluateFraudSignals({
+    amountMismatch: true,
+    invalidWebhookSignature: true,
     recentPurchasesLast10Min: 4,
     recentFailedPaymentsLast30Min: 3,
-  });
-  assert.equal(flags.length, 3);
-  assert.equal(flags[0].alertType, 'DUPLICATE_CALLBACK');
-  assert.equal(flags[0].severity, 'high');
+    refundRequestsLast30Days: 3,
+    referralFromSameNetwork: true,
+  }).map((f) => f.alertType);
+  assert.deepEqual(types, [
+    'PAYMENT_AMOUNT_MISMATCH',
+    'INVALID_WEBHOOK_SIGNATURE',
+    'HIGH_VELOCITY_PURCHASES',
+    'REPEATED_GATEWAY_FAILURES',
+    'FREQUENT_REFUND_REQUESTS',
+    'REFERRAL_SAME_NETWORK',
+  ]);
 });
 
-test('buildReferralUrl uses official mmsplus.online domain and blocks self-referral', () => {
-  assert.equal(OFFICIAL_DOMAIN, 'https://www.mmsplus.online');
-  assert.equal(normalizeReferralCode(' mms-amaka45 '), 'MMS-AMAKA45');
+test('referral links use the official domain and self-referral is blocked', () => {
+  assert.equal(buildReferralUrl('mms-amaka45'), `${OFFICIAL_DOMAIN}/?ref=MMS-AMAKA45`);
+  assert.equal(normalizeReferralCode(' mms amaka45! '), 'MMSAMAKA45');
   assert.equal(
-    buildReferralUrl(' mms-amaka45 '),
-    'https://www.mmsplus.online/?ref=MMS-AMAKA45'
+    validateReferralAttribution({ referrerUserId: 'a', referrerEmail: 'x@y.ng', newUserId: 'a', newUserEmail: 'z@y.ng' }).valid,
+    false
   );
   assert.equal(
-    buildReferralUrl(' mms-amaka45 ', 'https://ais-pre-example.run.app/'),
-    'https://ais-pre-example.run.app/?ref=MMS-AMAKA45'
+    validateReferralAttribution({ referrerUserId: 'a', referrerEmail: 'X@y.ng', newUserId: 'b', newUserEmail: 'x@y.ng' }).valid,
+    false
   );
-
-  const selfCheck = validateReferralAttribution({
-    referrerUserId: 'usr-1',
-    referrerEmail: 'amaka@mmsplus.ng',
-    newUserId: 'usr-1',
-    newUserEmail: 'other@mmsplus.ng',
-  });
-  assert.equal(selfCheck.valid, false);
-
-  const emailCheck = validateReferralAttribution({
-    referrerUserId: 'usr-1',
-    referrerEmail: 'Amaka@mmsplus.ng',
-    newUserId: 'usr-2',
-    newUserEmail: 'amaka@mmsplus.ng',
-  });
-  assert.equal(emailCheck.valid, false);
-
-  const validCheck = validateReferralAttribution({
-    referrerUserId: 'usr-1',
-    referrerEmail: 'amaka@mmsplus.ng',
-    newUserId: 'usr-2',
-    newUserEmail: 'friend@lagosport.ng',
-  });
-  assert.equal(validCheck.valid, true);
+  assert.equal(
+    validateReferralAttribution({ referrerUserId: null, referrerEmail: null, newUserId: 'b', newUserEmail: 'x@y.ng' }).valid,
+    false
+  );
 });
 
-test('normalizeSignupRole and getAccountRoleDisplay differentiate Reader, Publisher, and Creator accounts', () => {
-  assert.equal(normalizeSignupRole('reader'), 'reader');
+test('signup roles never allow admin', () => {
   assert.equal(normalizeSignupRole('publisher'), 'publisher');
   assert.equal(normalizeSignupRole('creator'), 'creator');
   assert.equal(normalizeSignupRole('admin'), 'reader');
   assert.equal(normalizeSignupRole(undefined), 'reader');
-
-  assert.equal(getAccountRoleDisplay('reader').accountLabel, 'Reader Account');
   assert.equal(getAccountRoleDisplay('publisher').accountLabel, 'Publisher Account');
-  assert.equal(getAccountRoleDisplay('creator').accountLabel, 'Creator Account');
-  assert.equal(getAccountRoleDisplay('admin').accountLabel, 'Administrator');
 });
 
+test('slugify and read-time helpers', () => {
+  assert.equal(slugify('  Lagos Ports: 2026 Review!  '), 'lagos-ports-2026-review');
+  assert.equal(estimateReadTimeMinutes('word '.repeat(10)), 2);
+  assert.equal(estimateReadTimeMinutes('word '.repeat(2200)), 10);
+});

@@ -16,6 +16,8 @@ export const ARTICLE_CATEGORIES: ArticleCategory[] = [
   'Conference papers',
 ];
 
+export type ArticleStatus = 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived';
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -23,8 +25,10 @@ export interface UserProfile {
   role: UserRole;
   status: UserStatus;
   bio: string;
+  avatarUrl: string | null;
   referralCode: string;
   referredByUserId?: string | null;
+  emailVerified: boolean;
   createdAt: string;
 }
 
@@ -62,19 +66,49 @@ export interface ArticleSummary {
   authorName: string;
   readTimeMinutes: number;
   previewContent: string;
+  coverImageUrl: string | null;
   publishedAt: string;
   isFeatured: boolean;
   featuredRank: number;
   creditCost: number;
   nairaEquivalent: number;
   isUnlocked: boolean;
+  isBookmarked: boolean;
+  commentCount: number;
   readingTxId?: string;
 }
 
 export interface ArticleDetail extends ArticleSummary {
   fullContent: string | null;
+  status: ArticleStatus;
+  /** Why the reader can see the full text: they paid, or they wrote it / moderate it. */
+  access: 'unlocked' | 'owner' | 'admin' | 'locked';
   lockedReason?: 'auth_required' | 'insufficient_credits';
   shortfallCredits?: number;
+  refundRequest?: { status: RefundRequestStatus; createdAt: string } | null;
+  canRequestRefund: boolean;
+}
+
+export interface ArticleComment {
+  id: string;
+  articleId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  body: string;
+  status: 'visible' | 'hidden';
+  createdAt: string;
+  isOwn: boolean;
+}
+
+export interface AuthorProfile {
+  id: string;
+  name: string;
+  bio: string;
+  role: UserRole;
+  avatarUrl: string | null;
+  joinedAt: string;
+  articleCount: number;
 }
 
 export interface CreditTransaction {
@@ -108,6 +142,8 @@ export interface CreditLedgerEntry {
   createdAt: string;
 }
 
+export type PaymentStatus = 'pending' | 'verified' | 'failed' | 'abandoned' | 'refunded';
+
 export interface PaymentTransaction {
   id: string;
   transactionRef: string;
@@ -117,9 +153,12 @@ export interface PaymentTransaction {
   packageName?: string;
   amountNaira: number;
   creditsToGrant: number;
+  bonusCreditsToGrant?: number;
   paymentMethod: string;
-  status: 'pending' | 'verified' | 'failed' | 'refunded';
+  status: PaymentStatus;
   gatewayReference: string | null;
+  gatewayChannel?: string | null;
+  failureReason?: string | null;
   createdAt: string;
   verifiedAt: string | null;
 }
@@ -128,6 +167,7 @@ export interface UnlockedArticleRecord {
   id: string;
   readingTxId: string;
   articleId: string;
+  articleSlug: string;
   articleTitle: string;
   category: ArticleCategory;
   authorName: string;
@@ -168,6 +208,44 @@ export interface ReferralDashboardData {
   referrals: ReferralRecord[];
 }
 
+export type WithdrawalStatus = 'scheduled_thursday' | 'pending' | 'processing' | 'paid' | 'rejected' | 'failed';
+
+export interface WithdrawalRecord {
+  id: string;
+  withdrawalRef: string;
+  creatorId?: string;
+  creatorName?: string;
+  creatorEmail?: string;
+  amountNaira: number;
+  bankName: string;
+  bankCode: string | null;
+  accountNumber: string;
+  accountName: string;
+  accountVerified: boolean;
+  status: WithdrawalStatus;
+  payoutMethod: 'paystack' | 'manual' | null;
+  adminNote: string | null;
+  failureReason: string | null;
+  requestedAt: string;
+  processedAt: string | null;
+}
+
+export interface CreatorArticleRow {
+  id: string;
+  slug: string;
+  title: string;
+  category: ArticleCategory;
+  status: ArticleStatus;
+  reviewNote: string | null;
+  creditCost: number;
+  readsCount: number;
+  creditsConsumed: number;
+  grossNaira: number;
+  creatorShareNaira: number;
+  publishedAt: string | null;
+  updatedAt: string;
+}
+
 export interface CreatorDashboardData {
   metrics: {
     totalReads: number;
@@ -182,18 +260,9 @@ export interface CreatorDashboardData {
     withdrawalDay: string;
     isWithdrawalDay: boolean;
     nextThursdayLabel: string;
+    earningsHoldDays: number;
   };
-  articles: Array<{
-    id: string;
-    title: string;
-    category: ArticleCategory;
-    creditCost: number;
-    readsCount: number;
-    creditsConsumed: number;
-    grossNaira: number;
-    creatorShareNaira: number;
-    publishedAt: string;
-  }>;
+  articles: CreatorArticleRow[];
   earningsHistory: Array<{
     id: string;
     earningRef: string;
@@ -205,27 +274,61 @@ export interface CreatorDashboardData {
     status: 'pending' | 'available' | 'reversed';
     createdAt: string;
   }>;
-  withdrawals: Array<{
-    id: string;
-    withdrawalRef: string;
-    amountNaira: number;
-    bankName: string;
-    accountNumber: string;
-    accountName: string;
-    status: 'scheduled_thursday' | 'pending' | 'paid' | 'rejected';
-    requestedAt: string;
-    processedAt: string | null;
-  }>;
+  withdrawals: WithdrawalRecord[];
+}
+
+export interface EditableArticle {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  category: ArticleCategory;
+  readTimeMinutes: number;
+  previewContent: string;
+  fullContent: string;
+  coverImageUrl: string | null;
+  status: ArticleStatus;
+  reviewNote: string | null;
+  hasUnlocks: boolean;
+}
+
+export type RefundRequestStatus = 'open' | 'approved' | 'rejected';
+
+export interface RefundRequestRecord {
+  id: string;
+  readingTxId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  articleId: string;
+  articleTitle: string;
+  creditsCharged: number;
+  reason: string;
+  status: RefundRequestStatus;
+  adminNote: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface AdminSettings {
+  creditValueNaira: number;
+  categoryCredits: Record<ArticleCategory, number>;
+  minWithdrawalNaira: number;
+  withdrawalDay: string;
+  referrerBonusCredits: number;
+  referredWelcomeCredits: number;
+  requireArticleReview: boolean;
+  earningsHoldDays: number;
+  autoPayoutsEnabled: boolean;
+  refundRequestWindowDays: number;
 }
 
 export interface AdminOverviewData {
-  settings: {
-    creditValueNaira: number;
-    categoryCredits: Record<ArticleCategory, number>;
-    minWithdrawalNaira: number;
-    withdrawalDay: string;
-    referrerBonusCredits: number;
-    referredWelcomeCredits: number;
+  settings: AdminSettings;
+  integrations: {
+    paystack: boolean;
+    email: boolean;
+    uploads: boolean;
   };
   kpis: {
     totalCreditsPurchased: number;
@@ -240,6 +343,9 @@ export interface AdminOverviewData {
     pendingPaymentsCount: number;
     totalReferrals: number;
     rewardedReferrals: number;
+    pendingReviewCount: number;
+    openRefundRequests: number;
+    payoutQueueCount: number;
   };
   packages: CreditPackage[];
   wallets: Array<{
@@ -275,4 +381,73 @@ export interface AdminOverviewData {
     status: 'open' | 'resolved';
     createdAt: string;
   }>;
+}
+
+export interface AdminArticleRow {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  category: ArticleCategory;
+  authorId: string;
+  authorName: string;
+  status: ArticleStatus;
+  reviewNote: string | null;
+  isFeatured: boolean;
+  featuredRank: number;
+  submittedAt: string | null;
+  publishedAt: string | null;
+  updatedAt: string;
+  readsCount: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  adminId: string;
+  adminName: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminCommentRow {
+  id: string;
+  articleId: string;
+  articleTitle: string;
+  userId: string;
+  userName: string;
+  body: string;
+  status: 'visible' | 'hidden';
+  createdAt: string;
+}
+
+export interface AdminReport {
+  from: string;
+  to: string;
+  totals: {
+    paymentsNaira: number;
+    paymentsCount: number;
+    unlocksCount: number;
+    grossReadsNaira: number;
+    creatorShareNaira: number;
+    platformShareNaira: number;
+    paidOutNaira: number;
+    newUsers: number;
+  };
+  daily: Array<{
+    date: string;
+    paymentsNaira: number;
+    unlocks: number;
+    grossReadsNaira: number;
+    platformShareNaira: number;
+  }>;
+  topArticles: Array<{ id: string; title: string; authorName: string; reads: number; grossNaira: number }>;
+  topCreators: Array<{ id: string; name: string; reads: number; creatorShareNaira: number }>;
+}
+
+export interface Bank {
+  name: string;
+  code: string;
 }
