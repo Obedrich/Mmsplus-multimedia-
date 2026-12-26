@@ -220,6 +220,14 @@
   background-size: 48px 48px;
 }
 
+/* The same grid in ink, for light backgrounds. */
+@utility bg-chart-grid-ink {
+  background-image:
+    linear-gradient(to right, rgb(11 25 51 / 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(11 25 51 / 0.055) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
 /* Very light paper grain, so large flat areas don't look digital. */
 @utility grain {
   position: relative;

@@ -82,9 +82,47 @@ const COUNTRIES: Array<{ name: string; at: LL }> = [
 // Chart-style depth soundings (metres), purely decorative.
 const SOUNDINGS: Array<[number, number, string]> = [
   [1.0, 4.5, '38'], [2.9, 4.9, '46'], [3.5, 3.7, '1840'], [1.8, 3.25, '2210'], [5.8, 3.4, '1270'],
-  [6.3, 2.5, '2950'], [8.2, 2.6, '1650'], [5.6, 1.5, '3480'], [3.2, 1.6, '3920'], [6.9, 3.7, '640'],
-  [7.8, 3.95, '55'], [-0.55, 2.25, '2760'], [8.75, 1.35, '1980'], [2.6, 5.55, '32'],
+  [6.3, 2.5, '2950'], [8.2, 2.6, '1650'], [5.6, 1.5, '3480'], [3.95, 1.3, '3920'], [6.9, 3.7, '640'],
+  [7.8, 3.95, '55'], [1.85, 2.3, '2760'], [8.75, 1.35, '1980'], [2.6, 5.55, '32'],
 ];
+
+/** Navy chart for dark mode; a paper Admiralty-style chart for the light theme. */
+const DARK = {
+  frame: '#0A1730',
+  sea1: '#10244A',
+  sea2: '#0A1730',
+  land: '#132A52',
+  portFill: '#0A1730',
+  gold: '#D4AF37',
+  goldLight: '#ECD48A',
+  mist: '#A9B5C9',
+  text: '#F4F1E9',
+  vessel: '#F4F1E9',
+};
+const LIGHT = {
+  frame: '#FFFDF8',
+  sea1: '#F6F9FC',
+  sea2: '#E3ECF5',
+  land: '#F1E8CF',
+  portFill: '#FFFFFF',
+  gold: '#A9842A',
+  goldLight: '#8C6A1C',
+  mist: '#3F5675',
+  text: '#0B1933',
+  vessel: '#0B1933',
+};
+
+/** Follows the site theme, which is a `dark` class on the root element. */
+function useIsDark() {
+  const [dark, setDark] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
+  useEffect(() => {
+    const root = document.documentElement;
+    const obs = new MutationObserver(() => setDark(root.classList.contains('dark')));
+    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+  return dark;
+}
 
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -102,6 +140,7 @@ function useReducedMotion() {
 export function HeroChart({ className = '' }: { className?: string }) {
   const uid = useId().replace(/:/g, '');
   const reduced = useReducedMotion();
+  const c = useIsDark() ? DARK : LIGHT;
   const id = (s: string) => `${s}-${uid}`;
 
   const lonTicks: number[] = [];
@@ -119,29 +158,29 @@ export function HeroChart({ className = '' }: { className?: string }) {
       <title id={id('t')}>Chart of the Gulf of Guinea showing ports from Tema to Douala and the main shipping lanes</title>
       <defs>
         <linearGradient id={id('sea')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#10244A" />
-          <stop offset="1" stopColor="#0A1730" />
+          <stop offset="0" stopColor={c.sea1} />
+          <stop offset="1" stopColor={c.sea2} />
         </linearGradient>
         <pattern id={id('dots')} width="7" height="7" patternUnits="userSpaceOnUse">
-          <circle cx="1.5" cy="1.5" r="0.75" fill="#ECD48A" opacity="0.16" />
+          <circle cx="1.5" cy="1.5" r="0.75" fill={c.goldLight} opacity="0.16" />
         </pattern>
         <clipPath id={id('area')}>
           <rect x={M} y={M} width={W} height={H} />
         </clipPath>
         <radialGradient id={id('glow')} cx="0.5" cy="0.5" r="0.5">
-          <stop offset="0" stopColor="#D4AF37" stopOpacity="0.35" />
-          <stop offset="1" stopColor="#D4AF37" stopOpacity="0" />
+          <stop offset="0" stopColor={c.gold} stopOpacity="0.35" />
+          <stop offset="1" stopColor={c.gold} stopOpacity="0" />
         </radialGradient>
       </defs>
 
       {/* Frame and graduated border */}
-      <rect x="0.5" y="0.5" width={VW - 1} height={VH - 1} fill="#0A1730" stroke="#D4AF37" strokeOpacity="0.35" />
-      <rect x={M - 8} y={M - 8} width={W + 16} height={H + 16} fill="none" stroke="#ECD48A" strokeOpacity="0.5" />
+      <rect x="0.5" y="0.5" width={VW - 1} height={VH - 1} fill={c.frame} stroke={c.gold} strokeOpacity="0.35" />
+      <rect x={M - 8} y={M - 8} width={W + 16} height={H + 16} fill="none" stroke={c.goldLight} strokeOpacity="0.5" />
       {lonTicks.slice(0, -1).map((l, i) => {
         const x = P([l, 0])[0];
         const w = 0.5 * S;
         return i % 2 === 0 ? (
-          <g key={`lx${l}`} fill="#D4AF37" opacity="0.55">
+          <g key={`lx${l}`} fill={c.gold} opacity="0.55">
             <rect x={x} y={M - 8} width={Math.min(w, M + W - x)} height="8" />
             <rect x={x} y={M + H} width={Math.min(w, M + W - x)} height="8" />
           </g>
@@ -150,7 +189,7 @@ export function HeroChart({ className = '' }: { className?: string }) {
       {latTicks.slice(0, -1).map((l, i) => {
         const y = P([0, l + 0.5])[1];
         return i % 2 === 0 ? (
-          <g key={`ly${l}`} fill="#D4AF37" opacity="0.55">
+          <g key={`ly${l}`} fill={c.gold} opacity="0.55">
             <rect x={M - 8} y={Math.max(y, M)} width="8" height={0.5 * S} />
             <rect x={M + W} y={Math.max(y, M)} width="8" height={0.5 * S} />
           </g>
@@ -161,7 +200,7 @@ export function HeroChart({ className = '' }: { className?: string }) {
         <rect x={M} y={M} width={W} height={H} fill={`url(#${id('sea')})`} />
 
         {/* Graticule */}
-        <g stroke="#A9B5C9" strokeOpacity="0.09" strokeWidth="1">
+        <g stroke={c.mist} strokeOpacity="0.09" strokeWidth="1">
           {[0, 2, 4, 6, 8, 10].map((l) => (
             <line key={`gx${l}`} x1={P([l, 0])[0]} y1={M} x2={P([l, 0])[0]} y2={M + H} />
           ))}
@@ -178,36 +217,36 @@ export function HeroChart({ className = '' }: { className?: string }) {
           [54, 0.07],
           [80, 0.05],
         ].map(([k, o]) => (
-          <path key={k} d={coastPath} fill="none" stroke="#A9B5C9" strokeOpacity={o} strokeWidth="1" strokeDasharray={k > 40 ? '2 4' : undefined} transform={`translate(${-k * 0.55} ${k})`} />
+          <path key={k} d={coastPath} fill="none" stroke={c.mist} strokeOpacity={o} strokeWidth="1" strokeDasharray={k > 40 ? '2 4' : undefined} transform={`translate(${-k * 0.55} ${k})`} />
         ))}
 
         {SOUNDINGS.map(([lon, lat, d]) => {
           const [x, y] = P([lon, lat]);
           return (
-            <text key={`${lon}${lat}`} x={x} y={y} fill="#A9B5C9" fillOpacity="0.32" fontSize="7.5" fontFamily="IBM Plex Mono, monospace" fontStyle="italic" textAnchor="middle">
+            <text key={`${lon}${lat}`} x={x} y={y} fill={c.mist} fillOpacity="0.32" fontSize="7.5" fontFamily="IBM Plex Mono, monospace" fontStyle="italic" textAnchor="middle">
               {d}
             </text>
           );
         })}
 
         {/* Land */}
-        <path d={landPath} fill="#132A52" />
+        <path d={landPath} fill={c.land} />
         <path d={landPath} fill={`url(#${id('dots')})`} />
-        <path d={biokoPath} fill="#132A52" stroke="#D4AF37" strokeWidth="1" strokeOpacity="0.8" />
-        <ellipse cx={P([7.4, 1.62])[0]} cy={P([7.4, 1.62])[1]} rx="4" ry="5" fill="#132A52" stroke="#D4AF37" strokeOpacity="0.8" />
-        <path d={coastPath} fill="none" stroke="#D4AF37" strokeWidth="1.4" strokeLinejoin="round" />
+        <path d={biokoPath} fill={c.land} stroke={c.gold} strokeWidth="1" strokeOpacity="0.8" />
+        <ellipse cx={P([7.4, 1.62])[0]} cy={P([7.4, 1.62])[1]} rx="4" ry="5" fill={c.land} stroke={c.gold} strokeOpacity="0.8" />
+        <path d={coastPath} fill="none" stroke={c.gold} strokeWidth="1.4" strokeLinejoin="round" />
 
-        {COUNTRIES.map((c) => {
-          const [x, y] = P(c.at);
+        {COUNTRIES.map((country) => {
+          const [x, y] = P(country.at);
           return (
-            <text key={c.name} x={x} y={y} fill="#ECD48A" fillOpacity="0.32" fontSize="11" letterSpacing="4.5" textAnchor="middle" fontFamily="Newsreader Variable, Georgia, serif" fontStyle="italic">
-              {c.name}
+            <text key={country.name} x={x} y={y} fill={c.goldLight} fillOpacity="0.32" fontSize="11" letterSpacing="4.5" textAnchor="middle" fontFamily="Newsreader Variable, Georgia, serif" fontStyle="italic">
+              {country.name}
             </text>
           );
         })}
 
         {/* Trade lanes */}
-        <g fill="none" stroke="#ECD48A" strokeLinecap="round">
+        <g fill="none" stroke={c.goldLight} strokeLinecap="round">
           <path d={LANES.coastal} strokeOpacity="0.75" strokeWidth="1.3" strokeDasharray="1 5" className="animate-route" />
           <path id={id('eu')} d={LANES.europe} strokeOpacity="0.55" strokeWidth="1.1" strokeDasharray="6 6" className="animate-route" />
           <path id={id('as')} d={LANES.asia} strokeOpacity="0.55" strokeWidth="1.1" strokeDasharray="6 6" className="animate-route" />
@@ -223,7 +262,7 @@ export function HeroChart({ className = '' }: { className?: string }) {
             { path: 'as', dur: '26s', begin: '-12s', inbound: false },
           ].map((v, i) => (
             <g key={i}>
-              <path d="M-5,-2.4 L4,-2.4 L6.5,0 L4,2.4 L-5,2.4 Z" fill="#F4F1E9" opacity="0.9">
+              <path d="M-5,-2.4 L4,-2.4 L6.5,0 L4,2.4 L-5,2.4 Z" fill={c.vessel} opacity="0.9">
                 <animateMotion dur={v.dur} begin={v.begin} repeatCount="indefinite" rotate={v.inbound ? 'auto-reverse' : 'auto'} keyPoints={v.inbound ? '1;0' : undefined} keyTimes={v.inbound ? '0;1' : undefined} calcMode="linear">
                   <mpath href={`#${id(v.path)}`} />
                 </animateMotion>
@@ -239,12 +278,12 @@ export function HeroChart({ className = '' }: { className?: string }) {
               {p.hub && (
                 <>
                   <circle cx={x} cy={y} r="16" fill={`url(#${id('glow')})`} />
-                  {!reduced && <circle cx={x} cy={y} r="4.5" fill="none" stroke="#ECD48A" strokeWidth="1" className="animate-ping-slow" style={{ transformBox: 'fill-box', transformOrigin: 'center' }} />}
+                  {!reduced && <circle cx={x} cy={y} r="4.5" fill="none" stroke={c.goldLight} strokeWidth="1" className="animate-ping-slow" style={{ transformBox: 'fill-box', transformOrigin: 'center' }} />}
                 </>
               )}
-              <circle cx={x} cy={y} r={p.hub ? 4 : 3} fill="#0A1730" stroke="#ECD48A" strokeWidth="1.3" />
-              <circle cx={x} cy={y} r={p.hub ? 1.6 : 1.1} fill="#ECD48A" />
-              <text x={x + p.dx} y={y + p.dy} fill="#F4F1E9" fillOpacity={p.hub ? 0.95 : 0.78} fontSize={p.hub ? 10 : 9} fontWeight={p.hub ? 600 : 500} letterSpacing="1.2" textAnchor={p.anchor} fontFamily="IBM Plex Mono, monospace">
+              <circle cx={x} cy={y} r={p.hub ? 4 : 3} fill={c.portFill} stroke={c.goldLight} strokeWidth="1.3" />
+              <circle cx={x} cy={y} r={p.hub ? 1.6 : 1.1} fill={c.goldLight} />
+              <text x={x + p.dx} y={y + p.dy} fill={c.text} fillOpacity={p.hub ? 0.95 : 0.78} fontSize={p.hub ? 10 : 9} fontWeight={p.hub ? 600 : 500} letterSpacing="1.2" textAnchor={p.anchor} fontFamily="IBM Plex Mono, monospace">
                 {p.name}
               </text>
             </g>
@@ -252,40 +291,40 @@ export function HeroChart({ className = '' }: { className?: string }) {
         })}
 
         {/* Lane destinations */}
-        <text x={M + 8} y={P([0, 3.05])[1]} fill="#ECD48A" fillOpacity="0.75" fontSize="8.5" letterSpacing="1.2" fontFamily="IBM Plex Mono, monospace">
+        <text x={M + 8} y={P([0, 3.05])[1]} fill={c.goldLight} fillOpacity="0.75" fontSize="8.5" letterSpacing="1.2" fontFamily="IBM Plex Mono, monospace">
           ← EUROPE · AMERICAS
         </text>
-        <text x={P([4.85, 0])[0]} y={M + H - 10} fill="#ECD48A" fillOpacity="0.75" fontSize="8.5" letterSpacing="1.2" fontFamily="IBM Plex Mono, monospace">
+        <text x={P([4.85, 0])[0]} y={M + H - 10} fill={c.goldLight} fillOpacity="0.75" fontSize="8.5" letterSpacing="1.2" fontFamily="IBM Plex Mono, monospace">
           ↓ CAPE · ASIA
         </text>
 
         {/* Compass rose */}
         <g transform={`translate(${rx} ${ry})`} opacity="0.75">
-          <circle r="19" fill="none" stroke="#A9B5C9" strokeOpacity="0.35" />
-          <circle r="13" fill="none" stroke="#A9B5C9" strokeOpacity="0.2" strokeDasharray="1 3" />
-          <path d="M0,-24 L3.2,-3.2 L0,0 L-3.2,-3.2 Z" fill="#ECD48A" />
-          <path d="M0,24 L3.2,3.2 L0,0 L-3.2,3.2 Z" fill="#A9B5C9" fillOpacity="0.5" />
-          <path d="M-24,0 L-3.2,-3.2 L0,0 L-3.2,3.2 Z M24,0 L3.2,-3.2 L0,0 L3.2,3.2 Z" fill="#A9B5C9" fillOpacity="0.5" />
-          <text y="-28" fill="#ECD48A" fontSize="8.5" textAnchor="middle" fontFamily="IBM Plex Mono, monospace">
+          <circle r="19" fill="none" stroke={c.mist} strokeOpacity="0.35" />
+          <circle r="13" fill="none" stroke={c.mist} strokeOpacity="0.2" strokeDasharray="1 3" />
+          <path d="M0,-24 L3.2,-3.2 L0,0 L-3.2,-3.2 Z" fill={c.goldLight} />
+          <path d="M0,24 L3.2,3.2 L0,0 L-3.2,3.2 Z" fill={c.mist} fillOpacity="0.5" />
+          <path d="M-24,0 L-3.2,-3.2 L0,0 L-3.2,3.2 Z M24,0 L3.2,-3.2 L0,0 L3.2,3.2 Z" fill={c.mist} fillOpacity="0.5" />
+          <text y="-28" fill={c.goldLight} fontSize="8.5" textAnchor="middle" fontFamily="IBM Plex Mono, monospace">
             N
           </text>
         </g>
 
         {/* Cartouche */}
         <g transform={`translate(${cx} ${cy})`}>
-          <text fill="#F4F1E9" fontSize="21" fontFamily="Newsreader Variable, Georgia, serif" fontStyle="italic">
+          <text fill={c.text} fontSize="21" fontFamily="Newsreader Variable, Georgia, serif" fontStyle="italic">
             Gulf of Guinea
           </text>
-          <text y="16" fill="#A9B5C9" fontSize="8" letterSpacing="1.4" fontFamily="IBM Plex Mono, monospace">
+          <text y="16" fill={c.mist} fontSize="8" letterSpacing="1.4" fontFamily="IBM Plex Mono, monospace">
             PORTS &amp; TRADE LANES WE COVER
           </text>
           <g transform="translate(0 30)">
-            <rect width={scale100nm / 2} height="4" fill="#ECD48A" fillOpacity="0.8" />
-            <rect x={scale100nm / 2} width={scale100nm / 2} height="4" fill="none" stroke="#ECD48A" strokeOpacity="0.8" strokeWidth="0.8" />
-            <text y="15" fill="#A9B5C9" fontSize="7.5" fontFamily="IBM Plex Mono, monospace">
+            <rect width={scale100nm / 2} height="4" fill={c.goldLight} fillOpacity="0.8" />
+            <rect x={scale100nm / 2} width={scale100nm / 2} height="4" fill="none" stroke={c.goldLight} strokeOpacity="0.8" strokeWidth="0.8" />
+            <text y="15" fill={c.mist} fontSize="7.5" fontFamily="IBM Plex Mono, monospace">
               0
             </text>
-            <text x={scale100nm} y="15" fill="#A9B5C9" fontSize="7.5" textAnchor="end" fontFamily="IBM Plex Mono, monospace">
+            <text x={scale100nm} y="15" fill={c.mist} fontSize="7.5" textAnchor="end" fontFamily="IBM Plex Mono, monospace">
               100 NM
             </text>
           </g>
@@ -293,7 +332,7 @@ export function HeroChart({ className = '' }: { className?: string }) {
       </g>
 
       {/* Graduation labels */}
-      <g fill="#A9B5C9" fillOpacity="0.75" fontSize="8.5" fontFamily="IBM Plex Mono, monospace">
+      <g fill={c.mist} fillOpacity="0.75" fontSize="8.5" fontFamily="IBM Plex Mono, monospace">
         {[0, 2, 4, 6, 8, 10].map((l) => (
           <g key={`tl${l}`}>
             <text x={P([l, 0])[0]} y={M - 13} textAnchor="middle">

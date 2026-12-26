@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { ArrowRight, Bookmark, Check, CheckCircle2, ChevronRight, Gift, Link2, Lock, Pencil, Share2, Trash2 } from 'lucide-react';
+import { ArrowRight, Bookmark, Check, CheckCircle2, ChevronRight, Gift, Lock, Pencil, Trash2 } from 'lucide-react';
 import { ArticleCard, CategoryLabel, FormatBadge, StoryCover } from '../components/ArticleCard.tsx';
 import { FollowButton, RatingWidget, ReportLink, SponsoredSlot, StarsInline } from '../components/story/Engagement.tsx';
+import { ShareMenu } from '../components/story/ShareMenu.tsx';
 import { StoryAttachment, StoryGallery, StoryVideo } from '../components/story/StoryMedia.tsx';
 import { Markdown } from '../components/Markdown.tsx';
 import { Alert, Avatar, Badge, Button, buttonClass, EmptyState, errorMessage, Page, Skeleton, statusTone, Textarea } from '../components/ui.tsx';
@@ -21,7 +22,6 @@ export function ArticlePage() {
   const [error, setError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
   const [justUnlocked, setJustUnlocked] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [paywallVisible, setPaywallVisible] = useState(false);
   const paywallRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -81,19 +81,6 @@ export function ArticlePage() {
       setArticle({ ...article, isBookmarked: !next });
       setError(errorMessage(err));
     }
-  };
-
-  const share = async () => {
-    if (!article) return;
-    api.track({ kind: 'share', articleId: article.id });
-    const url = `${window.location.origin}/articles/${article.slug}`;
-    if (navigator.share) {
-      await navigator.share({ title: article.title, text: article.subtitle, url }).catch(() => undefined);
-      return;
-    }
-    await navigator.clipboard.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   if (notFound) {
@@ -219,10 +206,12 @@ export function ArticlePage() {
                 <Bookmark className={`w-4 h-4 ${article.isBookmarked ? 'fill-current text-brass' : ''}`} />
                 {article.isBookmarked ? 'Saved' : 'Save'}
               </Button>
-              <Button variant="ghost" size="sm" onClick={share}>
-                {copied ? <Link2 className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
-                {copied ? 'Link copied' : 'Share'}
-              </Button>
+              <ShareMenu
+                title={article.title}
+                text={article.subtitle}
+                url={`${window.location.origin}/articles/${article.slug}`}
+                onShare={() => api.track({ kind: 'share', articleId: article.id })}
+              />
             </div>
           </div>
         </header>

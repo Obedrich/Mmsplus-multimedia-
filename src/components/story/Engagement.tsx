@@ -284,11 +284,13 @@ export function SponsoredSlot({
     return (
       <div ref={ref} className={`relative rounded-xl ring-1 ring-brass/30 bg-brass-soft/30 p-3 ${className}`} data-sponsored>
         <div className="px-1 pb-3">{label}</div>
-        <a href={slot.clickUrl} className="block" aria-label={`Sponsored: ${slot.article.title}`}>
-          <div className="pointer-events-none">
+        <div className="relative">
+          {/* The card's own links are inert; one overlay link records the click and opens the story. */}
+          <div inert className="pointer-events-none">
             <ArticleCard article={slot.article} />
           </div>
-        </a>
+          <a href={slot.clickUrl} className="absolute inset-0 rounded-lg focus-visible:outline-2 focus-visible:outline-brass" aria-label={`Sponsored: ${slot.article.title}`} />
+        </div>
       </div>
     );
   }

@@ -284,15 +284,18 @@ function Hero({ total }: { total: number | null }) {
   const { openAuth, settings } = useSession();
   const minCredits = settings ? Math.min(...Object.values(settings.categoryCredits)) : null;
   return (
-    <section className="grain relative overflow-hidden bg-midnight text-paper">
-      <div className="absolute inset-0 bg-chart-grid opacity-60 [mask-image:linear-gradient(to_bottom,black,transparent)]" aria-hidden="true" />
+    <section className="grain relative overflow-hidden border-b border-line bg-[linear-gradient(180deg,#ffffff_0%,#fbf9f4_55%,var(--color-canvas)_100%)] text-ink dark:border-transparent dark:bg-none dark:bg-midnight dark:text-paper">
+      <div
+        className="absolute inset-0 bg-chart-grid-ink dark:bg-chart-grid opacity-70 dark:opacity-60 [mask-image:radial-gradient(ellipse_at_70%_40%,black,transparent_75%)] dark:[mask-image:linear-gradient(to_bottom,black,transparent)]"
+        aria-hidden="true"
+      />
       <div className="relative max-w-page mx-auto px-5 sm:px-8 pt-14 pb-16 lg:pt-20 lg:pb-24 grid lg:grid-cols-12 gap-12 lg:gap-10 items-center">
         <div className="lg:col-span-5 animate-fade-up">
-          <div className="eyebrow text-gold-light">Maritime · Trade · Business intelligence</div>
-          <h1 className="mt-6 text-[44px] sm:text-[58px] lg:text-[64px] leading-[0.98] font-normal tracking-[-0.025em] text-balance">
-            Know the trade <em className="text-gold-light">before</em> it docks.
+          <div className="eyebrow text-brass-ink dark:text-gold-light">Maritime · Trade · Business intelligence</div>
+          <h1 className="mt-6 text-[44px] sm:text-[58px] lg:text-[64px] leading-[0.98] font-normal tracking-[-0.025em] text-balance text-ink dark:text-paper">
+            Know the trade <em className="text-brass-ink dark:text-gold-light">before</em> it docks.
           </h1>
-          <p className="mt-6 text-[17px] sm:text-[18px] leading-relaxed text-mist max-w-[34rem] text-pretty">
+          <p className="mt-6 text-[17px] sm:text-[18px] leading-relaxed text-ink-2 dark:text-mist max-w-[34rem] text-pretty">
             Research, special reports and opinion on West Africa’s ports, shipping, customs and trade. Read a free preview of every story, then unlock only
             the ones you need. No subscription.
           </p>
@@ -301,16 +304,16 @@ function Hero({ total }: { total: number | null }) {
               Start reading
               <ArrowRight className="w-4 h-4" />
             </Button>
-            <Link to="/#how-it-works" className={buttonClass('outlineLight', 'lg')}>
+            <Link to="/#how-it-works" className={buttonClass('secondary', 'lg', 'dark:bg-transparent dark:text-paper dark:border-white/25 dark:hover:bg-white/10')}>
               How pay-per-read works
             </Link>
           </div>
           {settings && minCredits !== null && (
-            <p className="mt-5 text-[13px] text-mist/80">
+            <p className="mt-5 text-[13px] text-ink-3 dark:text-mist/80">
               1 credit = {naira(settings.creditValueNaira)} · stories from {minCredits} credits ({naira(minCredits * settings.creditValueNaira)})
             </p>
           )}
-          <dl className="mt-12 grid grid-cols-3 max-w-md border-t border-white/12 pt-6">
+          <dl className="mt-12 grid grid-cols-3 max-w-md border-t border-line dark:border-white/12 pt-6">
             <HeroStat label="Stories published" value={total !== null ? String(total) : '—'} />
             <HeroStat label="To the writer" value="80%" />
             <HeroStat label="Writer payouts" value={settings?.withdrawalDay ?? 'Thursday'} small />
@@ -318,8 +321,8 @@ function Hero({ total }: { total: number | null }) {
         </div>
         <div className="lg:col-span-7 animate-fade-up [animation-delay:120ms]">
           <div className="relative">
-            <div className="absolute -inset-6 bg-[radial-gradient(closest-side,rgb(212_175_55/0.14),transparent)]" aria-hidden="true" />
-            <HeroChart className="relative w-full h-auto drop-shadow-[0_30px_60px_rgb(0_0_0/0.45)]" />
+            <div className="absolute -inset-6 bg-[radial-gradient(closest-side,rgb(212_175_55/0.12),transparent)] dark:bg-[radial-gradient(closest-side,rgb(212_175_55/0.14),transparent)]" aria-hidden="true" />
+            <HeroChart className="relative w-full h-auto drop-shadow-[0_24px_48px_rgb(11_25_51/0.14)] dark:drop-shadow-[0_30px_60px_rgb(0_0_0/0.45)]" />
           </div>
         </div>
       </div>
@@ -330,8 +333,8 @@ function Hero({ total }: { total: number | null }) {
 function HeroStat({ label, value, small }: { label: string; value: string; small?: boolean }) {
   return (
     <div>
-      <dt className="text-[12px] text-mist/80">{label}</dt>
-      <dd className={`mt-1 font-serif ${small ? 'text-[22px]' : 'text-[28px]'} leading-none text-paper`}>{value}</dd>
+      <dt className="text-[12px] text-ink-3 dark:text-mist/80">{label}</dt>
+      <dd className={`mt-1 font-serif ${small ? 'text-[22px]' : 'text-[28px]'} leading-none text-ink dark:text-paper`}>{value}</dd>
     </div>
   );
 }
